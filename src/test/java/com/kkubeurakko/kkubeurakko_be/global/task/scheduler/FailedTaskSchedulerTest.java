@@ -17,6 +17,7 @@ import com.kkubeurakko.kkubeurakko_be.domain.portone.exception.PortOnePaymentCan
 import com.kkubeurakko.kkubeurakko_be.global.task.entity.FailedTask;
 import com.kkubeurakko.kkubeurakko_be.global.task.entity.TaskStatus;
 import com.kkubeurakko.kkubeurakko_be.global.task.entity.TaskType;
+import com.kkubeurakko.kkubeurakko_be.global.task.policy.TaskRetryPolicy;
 import com.kkubeurakko.kkubeurakko_be.global.task.service.FailedTaskService;
 import com.kkubeurakko.kkubeurakko_be.global.task.service.TaskProcessor;
 
@@ -122,5 +123,44 @@ class FailedTaskSchedulerTest {
 		// then
 		verify(failedTaskService).markFailure(eq(failing), any(RuntimeException.class));
 		verify(failedTaskService).markSuccess(next);
+	}
+
+	private FailedTask refundTask(int retryCount) {
+		return FailedTask.builder()
+			.taskType(TaskType.REFUND_PAYMENT)
+			.payload("{\"paymentId\":\"paymentid\"}")
+			.retryCount(retryCount)
+			.taskStatus(TaskStatus.PENDING)
+			.build();
+	}
+
+	@Test
+	@DisplayName("이미 최대 횟수까지 시도한 작업은 외부 호출 없이 FAILED로 바꾼다")
+	void retryFailedTasks_overLimit_markFailedWithoutCall() throws Exception {
+		// given: 이전 정책에서 남은 5회 시도 작업
+		FailedTask exhausted = refundTask(TaskRetryPolicy.MAX_ATTEMPTS);
+		given(failedTaskService.findRetryableTasks()).willReturn(List.of(exhausted));
+
+		// when
+		scheduler.retryFailedTasks();
+
+		// then
+		verify(taskProcessor, never()).process(exhausted);
+		verify(failedTaskService).markFailed(exhausted);
+	}
+
+	@Test
+	@DisplayName("한도 직전 작업은 그대로 실행한다")
+	void retryFailedTasks_lastAttempt_stillProcessed() throws Exception {
+		// given: 4번 실패해 마지막 시도가 남은 작업
+		FailedTask lastChance = refundTask(TaskRetryPolicy.MAX_ATTEMPTS - 1);
+		given(failedTaskService.findRetryableTasks()).willReturn(List.of(lastChance));
+
+		// when
+		scheduler.retryFailedTasks();
+
+		// then
+		verify(taskProcessor).process(lastChance);
+		verify(failedTaskService).markSuccess(lastChance);
 	}
 }
