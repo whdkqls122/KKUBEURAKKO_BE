@@ -3,10 +3,15 @@ package com.kkubeurakko.kkubeurakko_be.global.task.service;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.BDDMockito.*;
 
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -14,17 +19,27 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kkubeurakko.kkubeurakko_be.global.task.entity.FailedTask;
 import com.kkubeurakko.kkubeurakko_be.global.task.entity.TaskStatus;
 import com.kkubeurakko.kkubeurakko_be.global.task.entity.TaskType;
+import com.kkubeurakko.kkubeurakko_be.global.task.policy.TaskRetryPolicy;
 import com.kkubeurakko.kkubeurakko_be.global.task.repository.FailedTaskRepository;
 
 @ExtendWith(MockitoExtension.class)
 class FailedTaskServiceImplTest {
 
+	private static final ZoneId ZONE = ZoneId.of("Asia/Seoul");
+	private static final LocalDateTime NOW = LocalDateTime.of(2026, 11, 28, 12, 0);
+
 	@Mock
 	private FailedTaskRepository failedTaskRepository;
 	@Mock
 	private ObjectMapper objectMapper;
-	@InjectMocks
+
 	private FailedTaskServiceImpl failedTaskService;
+
+	@BeforeEach
+	void setUp() {
+		Clock clock = Clock.fixed(NOW.atZone(ZONE).toInstant(), ZONE);
+		failedTaskService = new FailedTaskServiceImpl(failedTaskRepository, objectMapper, clock);
+	}
 
 	private FailedTask refundTask(int retryCount) {
 		return FailedTask.builder()
@@ -33,6 +48,25 @@ class FailedTaskServiceImplTest {
 			.retryCount(retryCount)
 			.taskStatus(TaskStatus.PENDING)
 			.build();
+	}
+
+	@Test
+	@DisplayName("결제 취소 작업을 등록하면 PENDING으로 저장되고 바로 시도 대상이 된다")
+	void saveRefundPaymentTask_dueImmediately() throws Exception {
+		// given
+		given(objectMapper.writeValueAsString(any())).willReturn("{\"paymentId\":\"paymentid\"}");
+
+		// when
+		failedTaskService.saveRefundPaymentTask("paymentid", "IllegalStateException", "배달 불가");
+
+		// then
+		ArgumentCaptor<FailedTask> captor = ArgumentCaptor.forClass(FailedTask.class);
+		verify(failedTaskRepository).save(captor.capture());
+		FailedTask saved = captor.getValue();
+		assertThat(saved.getTaskType()).isEqualTo(TaskType.REFUND_PAYMENT);
+		assertThat(saved.getTaskStatus()).isEqualTo(TaskStatus.PENDING);
+		assertThat(saved.getRetryCount()).isZero();
+		assertThat(saved.getNextRetryAt()).isEqualTo(NOW);
 	}
 
 	@Test
@@ -50,19 +84,62 @@ class FailedTaskServiceImplTest {
 	}
 
 	@Test
-	@DisplayName("재시도 실패 시 횟수와 오류를 기록하고 저장하며, 5회를 넘으면 FAILED로 바꾼다")
-	void markFailure_overMaxRetry() {
+	@DisplayName("첫 실패면 횟수와 오류를 기록하고 1분 뒤로 다음 시도를 미룬다")
+	void markFailure_firstFailure() {
 		// given
-		FailedTask task = refundTask(5);
+		FailedTask task = refundTask(0);
 
 		// when
 		failedTaskService.markFailure(task, new RuntimeException("timeout"));
 
 		// then
-		assertThat(task.getRetryCount()).isEqualTo(6);
+		assertThat(task.getRetryCount()).isEqualTo(1);
 		assertThat(task.getLastErrorType()).isEqualTo("RuntimeException");
+		assertThat(task.getTaskStatus()).isEqualTo(TaskStatus.PENDING);
+		assertThat(task.getNextRetryAt()).isEqualTo(NOW.plusMinutes(1));
+		verify(failedTaskRepository).save(task);
+	}
+
+	@Test
+	@DisplayName("실패가 쌓일수록 다음 시도까지의 간격이 늘어난다")
+	void markFailure_backoffGrows() {
+		// given: 이미 2번 실패한 작업
+		FailedTask task = refundTask(2);
+
+		// when
+		failedTaskService.markFailure(task, new RuntimeException("timeout"));
+
+		// then
+		assertThat(task.getRetryCount()).isEqualTo(3);
+		assertThat(task.getNextRetryAt()).isEqualTo(NOW.plusMinutes(30));
+	}
+
+	@Test
+	@DisplayName("마지막 시도까지 실패하면 FAILED로 바꾼다")
+	void markFailure_lastAttempt() {
+		// given: 마지막 시도 직전까지 실패한 작업
+		FailedTask task = refundTask(TaskRetryPolicy.MAX_ATTEMPTS - 1);
+
+		// when
+		failedTaskService.markFailure(task, new RuntimeException("timeout"));
+
+		// then
+		assertThat(task.getRetryCount()).isEqualTo(TaskRetryPolicy.MAX_ATTEMPTS);
 		assertThat(task.getTaskStatus()).isEqualTo(TaskStatus.FAILED);
 		verify(failedTaskRepository).save(task);
+	}
+
+	@Test
+	@DisplayName("오류 메시지가 컬럼 길이를 넘으면 잘라서 저장한다")
+	void markFailure_truncatesLongMessage() {
+		// given
+		FailedTask task = refundTask(0);
+
+		// when
+		failedTaskService.markFailure(task, new RuntimeException("x".repeat(1000)));
+
+		// then
+		assertThat(task.getLastErrorMessage()).hasSize(255);
 	}
 
 	@Test
@@ -77,5 +154,15 @@ class FailedTaskServiceImplTest {
 		// then
 		assertThat(task.getTaskStatus()).isEqualTo(TaskStatus.FAILED);
 		verify(failedTaskRepository).save(task);
+	}
+
+	@Test
+	@DisplayName("현재 시각 기준으로 시도할 때가 된 PENDING 작업을 조회한다")
+	void findRetryableTasks_usesNow() {
+		// when
+		failedTaskService.findRetryableTasks();
+
+		// then
+		verify(failedTaskRepository).findRetryableTasks(TaskStatus.PENDING, NOW);
 	}
 }
