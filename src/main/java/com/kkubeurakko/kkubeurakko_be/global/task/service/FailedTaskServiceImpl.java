@@ -1,5 +1,7 @@
 package com.kkubeurakko.kkubeurakko_be.global.task.service;
 
+import java.time.Clock;
+import java.time.LocalDateTime;
 import java.util.List;
 
 import org.springframework.stereotype.Service;
@@ -25,6 +27,7 @@ import lombok.extern.slf4j.Slf4j;
 public class FailedTaskServiceImpl implements FailedTaskService {
 	private final FailedTaskRepository failedTaskRepository;
 	private final ObjectMapper objectMapper;
+	private final Clock clock;
 
 	@Override
 	@Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -34,67 +37,38 @@ public class FailedTaskServiceImpl implements FailedTaskService {
 		String errorType,
 		String errorMessage
 	) throws JsonProcessingException {
-		SocialUnlinkPayload socialUnlinkPayload = SocialUnlinkPayload.builder()
+		SocialUnlinkPayload payload = SocialUnlinkPayload.builder()
 			.userNumber(userNumber)
 			.provider(provider)
 			.build();
 
-		String payload = objectMapper.writeValueAsString(socialUnlinkPayload);
-
-		FailedTask failedTask = FailedTask.builder()
-			.taskType(TaskType.SOCIAL_UNLINK)
-			.payload(payload)
-			.retryCount(0)
-			.taskStatus(TaskStatus.PENDING)
-			.lastErrorType(errorType)
-			.lastErrorMessage(errorMessage)
-			.build();
-
-		failedTaskRepository.save(failedTask);
+		// 연결 해제를 한 번 시도해 실패한 뒤 호출되므로 그 실패를 1회로 셈
+		failedTaskRepository.save(FailedTask.afterFirstFailure(
+			TaskType.SOCIAL_UNLINK, toJson(payload), errorType, errorMessage, now()));
 	}
 
 	@Override
 	@Transactional
 	public void saveRefundPaymentTask(String paymentId, String errorType, String errorMessage)
 		throws JsonProcessingException {
-		RefundPayload refundPayload = RefundPayload.builder()
+		RefundPayload payload = RefundPayload.builder()
 			.paymentId(paymentId)
 			.build();
 
-		String payload = objectMapper.writeValueAsString(refundPayload);
-
-		FailedTask failedTask = FailedTask.builder()
-			.taskType(TaskType.REFUND_PAYMENT)
-			.payload(payload)
-			.retryCount(0)
-			.taskStatus(TaskStatus.PENDING)
-			.lastErrorType(errorType)
-			.lastErrorMessage(errorMessage)
-			.build();
-
-		failedTaskRepository.save(failedTask);
+		failedTaskRepository.save(FailedTask.pending(
+			TaskType.REFUND_PAYMENT, toJson(payload), errorType, errorMessage, now()));
 	}
 
 	@Override
 	@Transactional
 	public void saveCashReceiptCancelTask(String paymentId, String errorType, String errorMessage)
 		throws JsonProcessingException {
-		CashReceiptCancelPayload cashReceiptCancelPayload = CashReceiptCancelPayload.builder()
+		CashReceiptCancelPayload payload = CashReceiptCancelPayload.builder()
 			.paymentId(paymentId)
 			.build();
 
-		String payload = objectMapper.writeValueAsString(cashReceiptCancelPayload);
-
-		FailedTask failedTask = FailedTask.builder()
-			.taskType(TaskType.CANCEL_CASH_RECEIPT)
-			.payload(payload)
-			.retryCount(0)
-			.taskStatus(TaskStatus.PENDING)
-			.lastErrorType(errorType)
-			.lastErrorMessage(errorMessage)
-			.build();
-
-		failedTaskRepository.save(failedTask);
+		failedTaskRepository.save(FailedTask.pending(
+			TaskType.CANCEL_CASH_RECEIPT, toJson(payload), errorType, errorMessage, now()));
 	}
 
 	// 스케줄러는 트랜잭션 밖에서 조회한 작업(준영속 상태)을 넘기므로 변경 감지 대신 명시적으로 저장
@@ -108,12 +82,7 @@ public class FailedTaskServiceImpl implements FailedTaskService {
 	@Override
 	@Transactional
 	public void markFailure(FailedTask failedTask, Exception e) {
-		failedTask.increaseRetryCount();
-		failedTask.updateError(e.getMessage(), e.getClass().getSimpleName());
-
-		if (failedTask.getRetryCount() > 5) {
-			failedTask.markFailed();
-		}
+		failedTask.recordFailure(e.getMessage(), e.getClass().getSimpleName(), now());
 		failedTaskRepository.save(failedTask);
 	}
 
@@ -127,6 +96,14 @@ public class FailedTaskServiceImpl implements FailedTaskService {
 	@Override
 	@Transactional(readOnly = true)
 	public List<FailedTask> findRetryableTasks() {
-		return failedTaskRepository.findFailedTaskByTaskStatus(TaskStatus.PENDING);
+		return failedTaskRepository.findRetryableTasks(TaskStatus.PENDING, now());
+	}
+
+	private String toJson(Object payload) throws JsonProcessingException {
+		return objectMapper.writeValueAsString(payload);
+	}
+
+	private LocalDateTime now() {
+		return LocalDateTime.now(clock);
 	}
 }

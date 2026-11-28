@@ -16,13 +16,24 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
+import java.time.LocalDateTime;
+
+import com.kkubeurakko.kkubeurakko_be.global.task.policy.TaskRetryPolicy;
+
+import jakarta.persistence.Index;
+
 @Entity
-@Table(name = "failed_task")
+@Table(
+	name = "failed_task",
+	indexes = @Index(name = "idx_failed_task_status_next_retry", columnList = "task_status, next_retry_at")
+)
 @AllArgsConstructor(access = AccessLevel.PRIVATE)
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 @Builder
 @Getter
 public class FailedTask extends BaseEntity {
+	private static final int ERROR_MESSAGE_MAX_LENGTH = 255;
+
 	@Id
 	@GeneratedValue
 	private Long id;
@@ -41,14 +52,57 @@ public class FailedTask extends BaseEntity {
 	private String lastErrorMessage;
 	@Column(name = "last_error_type")
 	private String lastErrorType;
+	// 다음 시도 시각. 이전에 저장된 작업은 null이며 바로 시도 대상
+	@Column(name = "next_retry_at")
+	private LocalDateTime nextRetryAt;
 
-	public void increaseRetryCount() {
-		retryCount += 1;
+	// 시도 실패를 기록하고, 더 시도할 수 있으면 다음 시도 시각을 정하고 아니면 FAILED로 바꿈
+	public void recordFailure(String errorMessage, String errorType, LocalDateTime now) {
+		this.retryCount += 1;
+		this.lastErrorMessage = truncate(errorMessage);
+		this.lastErrorType = errorType;
+
+		if (TaskRetryPolicy.canRetry(retryCount)) {
+			this.nextRetryAt = now.plus(TaskRetryPolicy.delayAfter(retryCount));
+			return;
+		}
+		markFailed();
 	}
 
-	public void updateError(String errorMessage, String errorType) {
-		this.lastErrorMessage = errorMessage;
-		this.lastErrorType = errorType;
+	// 외부 호출 전에 등록하는 작업(아웃박스). 아직 시도하지 않았으므로 다음 스케줄 실행에서 바로 처리
+	public static FailedTask pending(TaskType taskType, String payload, String errorType, String errorMessage,
+		LocalDateTime now) {
+		return FailedTask.builder()
+			.taskType(taskType)
+			.payload(payload)
+			.retryCount(0)
+			.taskStatus(TaskStatus.PENDING)
+			.nextRetryAt(now)
+			.lastErrorType(errorType)
+			.lastErrorMessage(truncate(errorMessage))
+			.build();
+	}
+
+	// 첫 시도가 이미 실패한 뒤 등록하는 작업. 그 실패를 1회로 세고 정책의 첫 대기 시간 뒤에 다시 시도
+	public static FailedTask afterFirstFailure(TaskType taskType, String payload, String errorType,
+		String errorMessage, LocalDateTime now) {
+		return FailedTask.builder()
+			.taskType(taskType)
+			.payload(payload)
+			.retryCount(1)
+			.taskStatus(TaskStatus.PENDING)
+			.nextRetryAt(now.plus(TaskRetryPolicy.delayAfter(1)))
+			.lastErrorType(errorType)
+			.lastErrorMessage(truncate(errorMessage))
+			.build();
+	}
+
+	// 컬럼 길이를 넘는 메시지 때문에 작업 등록·실패 기록 저장 자체가 실패하지 않도록 자름
+	private static String truncate(String message) {
+		if (message == null || message.length() <= ERROR_MESSAGE_MAX_LENGTH) {
+			return message;
+		}
+		return message.substring(0, ERROR_MESSAGE_MAX_LENGTH);
 	}
 
 	public void markFailed() {
