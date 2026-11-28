@@ -70,6 +70,64 @@ class FailedTaskServiceImplTest {
 	}
 
 	@Test
+	@DisplayName("소셜 연결 해제 작업은 이미 한 번 실패한 뒤 등록되므로 1회로 세고 1분 뒤에 다시 시도한다")
+	void saveSocialUnlinkTask_countsFirstFailure() throws Exception {
+		// given
+		given(objectMapper.writeValueAsString(any())).willReturn("{\"userNumber\":\"kakao_1\"}");
+
+		// when
+		failedTaskService.saveSocialUnlinkTask("kakao_1", "KAKAO", "RestClientException", "unlink 실패");
+
+		// then
+		ArgumentCaptor<FailedTask> captor = ArgumentCaptor.forClass(FailedTask.class);
+		verify(failedTaskRepository).save(captor.capture());
+		FailedTask saved = captor.getValue();
+		assertThat(saved.getTaskType()).isEqualTo(TaskType.SOCIAL_UNLINK);
+		assertThat(saved.getTaskStatus()).isEqualTo(TaskStatus.PENDING);
+		assertThat(saved.getRetryCount()).isEqualTo(1);
+		assertThat(saved.getNextRetryAt()).isEqualTo(NOW.plusMinutes(1));
+	}
+
+	@Test
+	@DisplayName("작업을 등록할 때도 컬럼 길이를 넘는 오류 메시지는 잘라서 저장한다")
+	void saveTask_truncatesLongMessage() throws Exception {
+		// given
+		given(objectMapper.writeValueAsString(any())).willReturn("{}");
+		String longMessage = "x".repeat(1000);
+
+		// when
+		failedTaskService.saveRefundPaymentTask("paymentid", "IllegalStateException", longMessage);
+		failedTaskService.saveSocialUnlinkTask("kakao_1", "KAKAO", "RestClientException", longMessage);
+
+		// then
+		ArgumentCaptor<FailedTask> captor = ArgumentCaptor.forClass(FailedTask.class);
+		verify(failedTaskRepository, times(2)).save(captor.capture());
+		assertThat(captor.getAllValues())
+			.extracting(FailedTask::getLastErrorMessage)
+			.allSatisfy(message -> assertThat(message).hasSize(255));
+	}
+
+	@Test
+	@DisplayName("소셜 연결 해제 작업은 첫 실패를 포함해 총 5번째 실패에서 FAILED가 된다")
+	void socialUnlink_totalAttemptsWithinPolicy() throws Exception {
+		// given: 첫 실패를 1회로 세어 등록된 작업
+		given(objectMapper.writeValueAsString(any())).willReturn("{}");
+		failedTaskService.saveSocialUnlinkTask("kakao_1", "KAKAO", "RestClientException", "unlink 실패");
+		ArgumentCaptor<FailedTask> captor = ArgumentCaptor.forClass(FailedTask.class);
+		verify(failedTaskRepository).save(captor.capture());
+		FailedTask task = captor.getValue();
+
+		// when: 스케줄러 재시도 4번 실패
+		for (int i = 0; i < TaskRetryPolicy.MAX_ATTEMPTS - 1; i++) {
+			failedTaskService.markFailure(task, new RuntimeException("timeout"));
+		}
+
+		// then
+		assertThat(task.getRetryCount()).isEqualTo(TaskRetryPolicy.MAX_ATTEMPTS);
+		assertThat(task.getTaskStatus()).isEqualTo(TaskStatus.FAILED);
+	}
+
+	@Test
 	@DisplayName("성공 처리하면 상태를 SUCCESS로 바꾸고 저장한다")
 	void markSuccess() {
 		// given

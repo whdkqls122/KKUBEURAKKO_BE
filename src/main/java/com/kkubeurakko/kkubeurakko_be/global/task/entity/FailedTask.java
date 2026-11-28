@@ -69,8 +69,36 @@ public class FailedTask extends BaseEntity {
 		markFailed();
 	}
 
-	// 컬럼 길이를 넘는 메시지 때문에 실패 기록 저장 자체가 실패하지 않도록 자름
-	private String truncate(String message) {
+	// 외부 호출 전에 등록하는 작업(아웃박스). 아직 시도하지 않았으므로 다음 스케줄 실행에서 바로 처리
+	public static FailedTask pending(TaskType taskType, String payload, String errorType, String errorMessage,
+		LocalDateTime now) {
+		return FailedTask.builder()
+			.taskType(taskType)
+			.payload(payload)
+			.retryCount(0)
+			.taskStatus(TaskStatus.PENDING)
+			.nextRetryAt(now)
+			.lastErrorType(errorType)
+			.lastErrorMessage(truncate(errorMessage))
+			.build();
+	}
+
+	// 첫 시도가 이미 실패한 뒤 등록하는 작업. 그 실패를 1회로 세고 정책의 첫 대기 시간 뒤에 다시 시도
+	public static FailedTask afterFirstFailure(TaskType taskType, String payload, String errorType,
+		String errorMessage, LocalDateTime now) {
+		return FailedTask.builder()
+			.taskType(taskType)
+			.payload(payload)
+			.retryCount(1)
+			.taskStatus(TaskStatus.PENDING)
+			.nextRetryAt(now.plus(TaskRetryPolicy.delayAfter(1)))
+			.lastErrorType(errorType)
+			.lastErrorMessage(truncate(errorMessage))
+			.build();
+	}
+
+	// 컬럼 길이를 넘는 메시지 때문에 작업 등록·실패 기록 저장 자체가 실패하지 않도록 자름
+	private static String truncate(String message) {
 		if (message == null || message.length() <= ERROR_MESSAGE_MAX_LENGTH) {
 			return message;
 		}

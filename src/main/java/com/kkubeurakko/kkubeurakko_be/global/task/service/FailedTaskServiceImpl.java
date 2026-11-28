@@ -42,7 +42,9 @@ public class FailedTaskServiceImpl implements FailedTaskService {
 			.provider(provider)
 			.build();
 
-		saveNewTask(TaskType.SOCIAL_UNLINK, payload, errorType, errorMessage);
+		// 연결 해제를 한 번 시도해 실패한 뒤 호출되므로 그 실패를 1회로 셈
+		failedTaskRepository.save(FailedTask.afterFirstFailure(
+			TaskType.SOCIAL_UNLINK, toJson(payload), errorType, errorMessage, now()));
 	}
 
 	@Override
@@ -53,7 +55,8 @@ public class FailedTaskServiceImpl implements FailedTaskService {
 			.paymentId(paymentId)
 			.build();
 
-		saveNewTask(TaskType.REFUND_PAYMENT, payload, errorType, errorMessage);
+		failedTaskRepository.save(FailedTask.pending(
+			TaskType.REFUND_PAYMENT, toJson(payload), errorType, errorMessage, now()));
 	}
 
 	@Override
@@ -64,7 +67,8 @@ public class FailedTaskServiceImpl implements FailedTaskService {
 			.paymentId(paymentId)
 			.build();
 
-		saveNewTask(TaskType.CANCEL_CASH_RECEIPT, payload, errorType, errorMessage);
+		failedTaskRepository.save(FailedTask.pending(
+			TaskType.CANCEL_CASH_RECEIPT, toJson(payload), errorType, errorMessage, now()));
 	}
 
 	// 스케줄러는 트랜잭션 밖에서 조회한 작업(준영속 상태)을 넘기므로 변경 감지 대신 명시적으로 저장
@@ -95,20 +99,8 @@ public class FailedTaskServiceImpl implements FailedTaskService {
 		return failedTaskRepository.findRetryableTasks(TaskStatus.PENDING, now());
 	}
 
-	private void saveNewTask(TaskType taskType, Object payload, String errorType, String errorMessage)
-		throws JsonProcessingException {
-		FailedTask failedTask = FailedTask.builder()
-			.taskType(taskType)
-			.payload(objectMapper.writeValueAsString(payload))
-			.retryCount(0)
-			.taskStatus(TaskStatus.PENDING)
-			// 등록하자마자 다음 스케줄 실행에서 처리
-			.nextRetryAt(now())
-			.lastErrorType(errorType)
-			.lastErrorMessage(errorMessage)
-			.build();
-
-		failedTaskRepository.save(failedTask);
+	private String toJson(Object payload) throws JsonProcessingException {
+		return objectMapper.writeValueAsString(payload);
 	}
 
 	private LocalDateTime now() {
