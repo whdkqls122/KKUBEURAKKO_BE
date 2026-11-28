@@ -84,6 +84,10 @@ public class FailedTaskServiceImpl implements FailedTaskService {
 	public void markFailure(FailedTask failedTask, Exception e) {
 		failedTask.recordFailure(e.getMessage(), e.getClass().getSimpleName(), now());
 		failedTaskRepository.save(failedTask);
+
+		if (failedTask.getTaskStatus() == TaskStatus.FAILED) {
+			logFinalFailure(failedTask);
+		}
 	}
 
 	@Override
@@ -91,6 +95,7 @@ public class FailedTaskServiceImpl implements FailedTaskService {
 	public void markFailed(FailedTask failedTask) {
 		failedTask.markFailed();
 		failedTaskRepository.save(failedTask);
+		logFinalFailure(failedTask);
 	}
 
 	@Override
@@ -101,6 +106,17 @@ public class FailedTaskServiceImpl implements FailedTaskService {
 
 	private String toJson(Object payload) throws JsonProcessingException {
 		return objectMapper.writeValueAsString(payload);
+	}
+
+	// 더 이상 자동으로 처리되지 않는 작업이라 수동 처리가 필요함을 남김
+	private void logFinalFailure(FailedTask failedTask) {
+		log.error("실패 작업 최종 실패, 수동 처리 필요 (id={}, type={}, payload={}, retryCount={}, lastErrorType={}, lastError={})",
+			failedTask.getId(),
+			failedTask.getTaskType(),
+			failedTask.getPayload(),
+			failedTask.getRetryCount(),
+			failedTask.getLastErrorType(),
+			failedTask.getLastErrorMessage());
 	}
 
 	private LocalDateTime now() {
