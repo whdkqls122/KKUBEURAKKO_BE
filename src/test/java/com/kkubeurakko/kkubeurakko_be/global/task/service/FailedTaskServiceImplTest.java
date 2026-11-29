@@ -29,6 +29,7 @@ class FailedTaskServiceImplTest {
 
 	private static final ZoneId ZONE = ZoneId.of("Asia/Seoul");
 	private static final LocalDateTime NOW = LocalDateTime.of(2026, 11, 28, 12, 0);
+	private static final LocalDateTime LATER = NOW.plusHours(1);
 
 	@Mock
 	private FailedTaskRepository failedTaskRepository;
@@ -41,6 +42,11 @@ class FailedTaskServiceImplTest {
 	void setUp() {
 		Clock clock = Clock.fixed(NOW.atZone(ZONE).toInstant(), ZONE);
 		failedTaskService = new FailedTaskServiceImpl(failedTaskRepository, objectMapper, clock);
+	}
+
+	// 시도 시각이 유지되는지, 바뀌는지 구분하려고 다른 시각의 서비스를 따로 만듦
+	private FailedTaskServiceImpl serviceAt(LocalDateTime time) {
+		return new FailedTaskServiceImpl(failedTaskRepository, objectMapper, Clock.fixed(time.atZone(ZONE).toInstant(), ZONE));
 	}
 
 	private FailedTask refundTask(int retryCount) {
@@ -69,6 +75,7 @@ class FailedTaskServiceImplTest {
 		assertThat(saved.getTaskStatus()).isEqualTo(TaskStatus.PENDING);
 		assertThat(saved.getRetryCount()).isZero();
 		assertThat(saved.getNextRetryAt()).isEqualTo(NOW);
+		assertThat(saved.getLastAttemptAt()).isNull();
 	}
 
 	@Test
@@ -88,6 +95,7 @@ class FailedTaskServiceImplTest {
 		assertThat(saved.getTaskStatus()).isEqualTo(TaskStatus.PENDING);
 		assertThat(saved.getRetryCount()).isEqualTo(1);
 		assertThat(saved.getNextRetryAt()).isEqualTo(NOW.plusMinutes(1));
+		assertThat(saved.getLastAttemptAt()).isEqualTo(NOW);
 	}
 
 	@Test
@@ -206,32 +214,32 @@ class FailedTaskServiceImplTest {
 	@Test
 	@DisplayName("재시도할 수 없는 실패면 이번 오류와 시도 시각을 기록하고 FAILED로 바꾼다")
 	void markFinalFailure_recordsCurrentError() {
-		// given: 이전에 timeout으로 실패한 작업
+		// given: NOW에 timeout으로 실패한 작업
 		FailedTask task = refundTask(0);
 		failedTaskService.markFailure(task, new RuntimeException("timeout"));
 
-		// when
-		failedTaskService.markFinalFailure(task, new IllegalStateException("이미 다른 상점의 결제"));
+		// when: LATER에 재시도할 수 없는 오류로 실패
+		serviceAt(LATER).markFinalFailure(task, new IllegalStateException("이미 다른 상점의 결제"));
 
-		// then
+		// then: 이전 오류가 아니라 이번 오류와 시각이 남음
 		assertThat(task.getTaskStatus()).isEqualTo(TaskStatus.FAILED);
 		assertThat(task.getLastErrorType()).isEqualTo("IllegalStateException");
 		assertThat(task.getLastErrorMessage()).isEqualTo("이미 다른 상점의 결제");
 		assertThat(task.getRetryCount()).isEqualTo(2);
-		assertThat(task.getLastAttemptAt()).isEqualTo(NOW);
+		assertThat(task.getLastAttemptAt()).isEqualTo(LATER);
 	}
 
 	@Test
 	@DisplayName("시도 없이 상태만 정리하면 마지막 오류와 시도 시각을 그대로 둔다")
 	void markFailed_keepsLastAttempt() {
-		// given: 이전에 timeout으로 실패해 시도 시각이 남은 작업
+		// given: NOW에 timeout으로 실패한 작업
 		FailedTask task = refundTask(0);
 		failedTaskService.markFailure(task, new RuntimeException("timeout"));
 
-		// when
-		failedTaskService.markFailed(task);
+		// when: LATER에 시도 없이 정리
+		serviceAt(LATER).markFailed(task);
 
-		// then
+		// then: 시도 시각은 정리 시각(LATER)이 아니라 마지막 시도 시각(NOW)
 		assertThat(task.getTaskStatus()).isEqualTo(TaskStatus.FAILED);
 		assertThat(task.getLastErrorType()).isEqualTo("RuntimeException");
 		assertThat(task.getLastErrorMessage()).isEqualTo("timeout");

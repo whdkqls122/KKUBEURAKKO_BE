@@ -111,6 +111,7 @@ public class FailedTask extends BaseEntity {
 			.retryCount(1)
 			.taskStatus(TaskStatus.PENDING)
 			.nextRetryAt(now.plus(TaskRetryPolicy.delayAfter(1)))
+			.lastAttemptAt(now)
 			.lastErrorType(errorType)
 			.lastErrorMessage(truncate(errorMessage))
 			.build();
