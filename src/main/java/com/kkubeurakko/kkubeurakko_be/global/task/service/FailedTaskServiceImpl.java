@@ -9,8 +9,10 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kkubeurakko.kkubeurakko_be.global.task.dto.CashReceiptCancelPayload;
+import com.kkubeurakko.kkubeurakko_be.global.task.dto.FailedTaskResponseDto;
 import com.kkubeurakko.kkubeurakko_be.global.task.dto.RefundPayload;
 import com.kkubeurakko.kkubeurakko_be.global.task.dto.SocialUnlinkPayload;
 import com.kkubeurakko.kkubeurakko_be.global.task.entity.FailedTask;
@@ -75,7 +77,7 @@ public class FailedTaskServiceImpl implements FailedTaskService {
 	@Override
 	@Transactional
 	public void markSuccess(FailedTask failedTask) {
-		failedTask.markSuccess();
+		failedTask.recordSuccess(now());
 		failedTaskRepository.save(failedTask);
 	}
 
@@ -84,23 +86,69 @@ public class FailedTaskServiceImpl implements FailedTaskService {
 	public void markFailure(FailedTask failedTask, Exception e) {
 		failedTask.recordFailure(e.getMessage(), e.getClass().getSimpleName(), now());
 		failedTaskRepository.save(failedTask);
+
+		if (failedTask.getTaskStatus() == TaskStatus.FAILED) {
+			logFinalFailure(failedTask);
+		}
 	}
 
+	// 시도했지만 재시도할 수 없는 실패: 이번 오류와 시도 시각을 남기고 FAILED
+	@Override
+	@Transactional
+	public void markFinalFailure(FailedTask failedTask, Exception e) {
+		failedTask.recordFinalFailure(e.getMessage(), e.getClass().getSimpleName(), now());
+		failedTaskRepository.save(failedTask);
+		logFinalFailure(failedTask);
+	}
+
+	// 시도 없이 상태만 정리(재시도 한도를 넘은 기존 작업 등): 마지막 오류와 시도 시각은 그대로 유지
 	@Override
 	@Transactional
 	public void markFailed(FailedTask failedTask) {
 		failedTask.markFailed();
 		failedTaskRepository.save(failedTask);
+		logFinalFailure(failedTask);
 	}
-
+	
 	@Override
 	@Transactional(readOnly = true)
 	public List<FailedTask> findRetryableTasks() {
 		return failedTaskRepository.findRetryableTasks(TaskStatus.PENDING, now());
 	}
 
+	@Override
+	@Transactional(readOnly = true)
+	public List<FailedTaskResponseDto> findTasks(TaskStatus taskStatus) {
+		return failedTaskRepository.findByTaskStatusOrderByIdDesc(taskStatus).stream()
+			.map(task -> FailedTaskResponseDto.of(task, targetIdOf(task)))
+			.toList();
+	}
+
 	private String toJson(Object payload) throws JsonProcessingException {
 		return objectMapper.writeValueAsString(payload);
+	}
+
+	// payload에서 작업 대상 식별자를 꺼냄. 형식이 깨진 payload 하나 때문에 목록 조회가 실패하지 않도록 null로 둠
+	private String targetIdOf(FailedTask task) {
+		try {
+			JsonNode payload = objectMapper.readTree(task.getPayload());
+			JsonNode targetId = payload.hasNonNull("paymentId") ? payload.get("paymentId") : payload.get("userNumber");
+			return targetId == null ? null : targetId.asText();
+		} catch (JsonProcessingException e) {
+			log.warn("실패 작업 payload 파싱 실패 (id={})", task.getId());
+			return null;
+		}
+	}
+
+	// 더 이상 자동으로 처리되지 않는 작업이라 수동 처리가 필요함을 남김
+	private void logFinalFailure(FailedTask failedTask) {
+		log.error("실패 작업 최종 실패, 수동 처리 필요 (id={}, type={}, payload={}, retryCount={}, lastErrorType={}, lastError={})",
+			failedTask.getId(),
+			failedTask.getTaskType(),
+			failedTask.getPayload(),
+			failedTask.getRetryCount(),
+			failedTask.getLastErrorType(),
+			failedTask.getLastErrorMessage());
 	}
 
 	private LocalDateTime now() {

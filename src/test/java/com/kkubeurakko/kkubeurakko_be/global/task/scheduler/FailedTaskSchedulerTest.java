@@ -88,7 +88,7 @@ class FailedTaskSchedulerTest {
 		scheduler.retryFailedTasks();
 
 		// then
-		verify(failedTaskService).markFailed(task);
+		verify(failedTaskService).markFinalFailure(eq(task), any(PortOnePaymentCancelException.class));
 		verify(failedTaskService, never()).markSuccess(any());
 	}
 
