@@ -20,4 +20,6 @@ public interface FailedTaskRepository extends JpaRepository<FailedTask, Long> {
 		order by t.id
 		""")
 	List<FailedTask> findRetryableTasks(@Param("status") TaskStatus status, @Param("now") LocalDateTime now);
+
+	List<FailedTask> findByTaskStatusOrderByIdDesc(TaskStatus taskStatus);
 }

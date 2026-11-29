@@ -89,6 +89,7 @@ class SecurityConfigTest {
 
 		@ParameterizedTest(name = "{0} {1}")
 		@CsvSource({
+			"GET, /v1/admin/failed-tasks",
 			"GET, /v1/admin/statistics/daily",
 			"GET, /v1/sales/monthly",
 			"POST, /v1/menu/admin",

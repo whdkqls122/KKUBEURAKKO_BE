@@ -3,7 +3,9 @@ package com.kkubeurakko.kkubeurakko_be.global.task.service;
 import java.util.List;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.kkubeurakko.kkubeurakko_be.global.task.dto.FailedTaskResponseDto;
 import com.kkubeurakko.kkubeurakko_be.global.task.entity.FailedTask;
+import com.kkubeurakko.kkubeurakko_be.global.task.entity.TaskStatus;
 
 public interface FailedTaskService {
 	void saveSocialUnlinkTask(
@@ -32,4 +34,6 @@ public interface FailedTaskService {
 	void markFailed(FailedTask failedTask);
 
 	List<FailedTask> findRetryableTasks();
+
+	List<FailedTaskResponseDto> findTasks(TaskStatus taskStatus);
 }

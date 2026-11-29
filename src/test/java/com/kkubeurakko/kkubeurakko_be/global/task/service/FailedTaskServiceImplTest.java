@@ -6,6 +6,7 @@ import static org.mockito.BDDMockito.*;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -16,6 +17,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.kkubeurakko.kkubeurakko_be.global.task.dto.FailedTaskResponseDto;
 import com.kkubeurakko.kkubeurakko_be.global.task.entity.FailedTask;
 import com.kkubeurakko.kkubeurakko_be.global.task.entity.TaskStatus;
 import com.kkubeurakko.kkubeurakko_be.global.task.entity.TaskType;
@@ -222,5 +224,55 @@ class FailedTaskServiceImplTest {
 
 		// then
 		verify(failedTaskRepository).findRetryableTasks(TaskStatus.PENDING, NOW);
+	}
+
+	@Test
+	@DisplayName("상태별 작업을 조회하고 payload에서 결제 ID나 사용자 번호를 대상 식별자로 꺼낸다")
+	void findTasks_extractsTargetId() throws Exception {
+		// given: readTree는 실제 파싱 결과를 쓰기 위해 실제 ObjectMapper로 위임
+		ObjectMapper realMapper = new ObjectMapper();
+		FailedTask refund = FailedTask.builder()
+			.taskType(TaskType.REFUND_PAYMENT)
+			.payload("{\"paymentId\":\"pay-1\"}")
+			.taskStatus(TaskStatus.FAILED)
+			.build();
+		FailedTask unlink = FailedTask.builder()
+			.taskType(TaskType.SOCIAL_UNLINK)
+			.payload("{\"userNumber\":\"kakao_1\",\"provider\":\"KAKAO\"}")
+			.taskStatus(TaskStatus.FAILED)
+			.build();
+		given(failedTaskRepository.findByTaskStatusOrderByIdDesc(TaskStatus.FAILED)).willReturn(List.of(refund, unlink));
+		given(objectMapper.readTree(anyString())).willAnswer(inv -> realMapper.readTree(inv.getArgument(0, String.class)));
+
+		// when
+		List<FailedTaskResponseDto> result = failedTaskService.findTasks(TaskStatus.FAILED);
+
+		// then
+		assertThat(result)
+			.extracting(FailedTaskResponseDto::taskType, FailedTaskResponseDto::targetId)
+			.containsExactly(
+				tuple(TaskType.REFUND_PAYMENT, "pay-1"),
+				tuple(TaskType.SOCIAL_UNLINK, "kakao_1")
+			);
+	}
+
+	@Test
+	@DisplayName("payload 형식이 깨진 작업도 목록에서 빠지지 않고 대상 식별자만 비워 둔다")
+	void findTasks_brokenPayload() throws Exception {
+		// given
+		FailedTask broken = FailedTask.builder()
+			.taskType(TaskType.REFUND_PAYMENT)
+			.payload("not-json")
+			.taskStatus(TaskStatus.FAILED)
+			.build();
+		given(failedTaskRepository.findByTaskStatusOrderByIdDesc(TaskStatus.FAILED)).willReturn(List.of(broken));
+		given(objectMapper.readTree("not-json")).willThrow(new com.fasterxml.jackson.core.JsonParseException(null, "깨진 JSON"));
+
+		// when
+		List<FailedTaskResponseDto> result = failedTaskService.findTasks(TaskStatus.FAILED);
+
+		// then
+		assertThat(result).hasSize(1);
+		assertThat(result.get(0).targetId()).isNull();
 	}
 }

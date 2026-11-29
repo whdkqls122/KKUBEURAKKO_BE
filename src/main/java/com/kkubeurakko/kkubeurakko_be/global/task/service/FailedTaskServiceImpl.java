@@ -9,8 +9,10 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kkubeurakko.kkubeurakko_be.global.task.dto.CashReceiptCancelPayload;
+import com.kkubeurakko.kkubeurakko_be.global.task.dto.FailedTaskResponseDto;
 import com.kkubeurakko.kkubeurakko_be.global.task.dto.RefundPayload;
 import com.kkubeurakko.kkubeurakko_be.global.task.dto.SocialUnlinkPayload;
 import com.kkubeurakko.kkubeurakko_be.global.task.entity.FailedTask;
@@ -104,8 +106,28 @@ public class FailedTaskServiceImpl implements FailedTaskService {
 		return failedTaskRepository.findRetryableTasks(TaskStatus.PENDING, now());
 	}
 
+	@Override
+	@Transactional(readOnly = true)
+	public List<FailedTaskResponseDto> findTasks(TaskStatus taskStatus) {
+		return failedTaskRepository.findByTaskStatusOrderByIdDesc(taskStatus).stream()
+			.map(task -> FailedTaskResponseDto.of(task, targetIdOf(task)))
+			.toList();
+	}
+
 	private String toJson(Object payload) throws JsonProcessingException {
 		return objectMapper.writeValueAsString(payload);
+	}
+
+	// payload에서 작업 대상 식별자를 꺼냄. 형식이 깨진 payload 하나 때문에 목록 조회가 실패하지 않도록 null로 둠
+	private String targetIdOf(FailedTask task) {
+		try {
+			JsonNode payload = objectMapper.readTree(task.getPayload());
+			JsonNode targetId = payload.hasNonNull("paymentId") ? payload.get("paymentId") : payload.get("userNumber");
+			return targetId == null ? null : targetId.asText();
+		} catch (JsonProcessingException e) {
+			log.warn("실패 작업 payload 파싱 실패 (id={})", task.getId());
+			return null;
+		}
 	}
 
 	// 더 이상 자동으로 처리되지 않는 작업이라 수동 처리가 필요함을 남김
