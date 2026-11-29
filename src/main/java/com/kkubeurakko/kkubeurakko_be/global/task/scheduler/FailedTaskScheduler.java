@@ -51,7 +51,7 @@ public class FailedTaskScheduler {
 
 				switch (e.getAction()) {
 					case SUCCESS -> failedTaskService.markSuccess(task);
-					case FAIL -> failedTaskService.markFailed(task);
+					case FAIL -> failedTaskService.markFinalFailure(task, e);
 					case RETRY -> failedTaskService.markFailure(task, e);
 				}
 

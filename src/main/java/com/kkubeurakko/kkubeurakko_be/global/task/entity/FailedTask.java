@@ -55,17 +55,36 @@ public class FailedTask extends BaseEntity {
 	// 다음 시도 시각. 이전에 저장된 작업은 null이며 바로 시도 대상
 	@Column(name = "next_retry_at")
 	private LocalDateTime nextRetryAt;
+	// 외부 호출을 실제로 시도한 마지막 시각. 시도 없이 상태만 정리할 때는 바뀌지 않음
+	@Column(name = "last_attempt_at")
+	private LocalDateTime lastAttemptAt;
 
 	// 시도 실패를 기록하고, 더 시도할 수 있으면 다음 시도 시각을 정하고 아니면 FAILED로 바꿈
 	public void recordFailure(String errorMessage, String errorType, LocalDateTime now) {
 		this.retryCount += 1;
 		this.lastErrorMessage = truncate(errorMessage);
 		this.lastErrorType = errorType;
+		this.lastAttemptAt = now;
 
 		if (TaskRetryPolicy.canRetry(retryCount)) {
 			this.nextRetryAt = now.plus(TaskRetryPolicy.delayAfter(retryCount));
 			return;
 		}
+		markFailed();
+	}
+
+	// 시도가 성공했거나 이미 같은 결과(예: 이미 취소된 결제)라 완료로 기록
+	public void recordSuccess(LocalDateTime now) {
+		this.lastAttemptAt = now;
+		markSuccess();
+	}
+
+	// 시도했지만 재시도해도 결과가 같은 실패라 이번 오류를 남기고 바로 FAILED로 바꿈
+	public void recordFinalFailure(String errorMessage, String errorType, LocalDateTime now) {
+		this.retryCount += 1;
+		this.lastErrorMessage = truncate(errorMessage);
+		this.lastErrorType = errorType;
+		this.lastAttemptAt = now;
 		markFailed();
 	}
 

@@ -130,7 +130,7 @@ class FailedTaskServiceImplTest {
 	}
 
 	@Test
-	@DisplayName("성공 처리하면 상태를 SUCCESS로 바꾸고 저장한다")
+	@DisplayName("성공 처리하면 상태를 SUCCESS로 바꾸고 시도 시각을 기록한다")
 	void markSuccess() {
 		// given
 		FailedTask task = refundTask(0);
@@ -140,6 +140,7 @@ class FailedTaskServiceImplTest {
 
 		// then
 		assertThat(task.getTaskStatus()).isEqualTo(TaskStatus.SUCCESS);
+		assertThat(task.getLastAttemptAt()).isEqualTo(NOW);
 		verify(failedTaskRepository).save(task);
 	}
 
@@ -203,17 +204,52 @@ class FailedTaskServiceImplTest {
 	}
 
 	@Test
-	@DisplayName("실패 처리하면 상태를 FAILED로 바꾸고 저장한다")
-	void markFailed() {
-		// given
+	@DisplayName("재시도할 수 없는 실패면 이번 오류와 시도 시각을 기록하고 FAILED로 바꾼다")
+	void markFinalFailure_recordsCurrentError() {
+		// given: 이전에 timeout으로 실패한 작업
 		FailedTask task = refundTask(0);
+		failedTaskService.markFailure(task, new RuntimeException("timeout"));
+
+		// when
+		failedTaskService.markFinalFailure(task, new IllegalStateException("이미 다른 상점의 결제"));
+
+		// then
+		assertThat(task.getTaskStatus()).isEqualTo(TaskStatus.FAILED);
+		assertThat(task.getLastErrorType()).isEqualTo("IllegalStateException");
+		assertThat(task.getLastErrorMessage()).isEqualTo("이미 다른 상점의 결제");
+		assertThat(task.getRetryCount()).isEqualTo(2);
+		assertThat(task.getLastAttemptAt()).isEqualTo(NOW);
+	}
+
+	@Test
+	@DisplayName("시도 없이 상태만 정리하면 마지막 오류와 시도 시각을 그대로 둔다")
+	void markFailed_keepsLastAttempt() {
+		// given: 이전에 timeout으로 실패해 시도 시각이 남은 작업
+		FailedTask task = refundTask(0);
+		failedTaskService.markFailure(task, new RuntimeException("timeout"));
 
 		// when
 		failedTaskService.markFailed(task);
 
 		// then
 		assertThat(task.getTaskStatus()).isEqualTo(TaskStatus.FAILED);
-		verify(failedTaskRepository).save(task);
+		assertThat(task.getLastErrorType()).isEqualTo("RuntimeException");
+		assertThat(task.getLastErrorMessage()).isEqualTo("timeout");
+		assertThat(task.getLastAttemptAt()).isEqualTo(NOW);
+	}
+
+	@Test
+	@DisplayName("시도한 적 없는 작업은 정리해도 시도 시각이 비어 있다")
+	void markFailed_neverAttempted() {
+		// given
+		FailedTask task = refundTask(TaskRetryPolicy.MAX_ATTEMPTS);
+
+		// when
+		failedTaskService.markFailed(task);
+
+		// then
+		assertThat(task.getTaskStatus()).isEqualTo(TaskStatus.FAILED);
+		assertThat(task.getLastAttemptAt()).isNull();
 	}
 
 	@Test

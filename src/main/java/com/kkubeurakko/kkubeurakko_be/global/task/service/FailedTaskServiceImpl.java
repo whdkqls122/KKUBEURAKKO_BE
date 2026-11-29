@@ -77,7 +77,7 @@ public class FailedTaskServiceImpl implements FailedTaskService {
 	@Override
 	@Transactional
 	public void markSuccess(FailedTask failedTask) {
-		failedTask.markSuccess();
+		failedTask.recordSuccess(now());
 		failedTaskRepository.save(failedTask);
 	}
 
@@ -92,6 +92,16 @@ public class FailedTaskServiceImpl implements FailedTaskService {
 		}
 	}
 
+	// 시도했지만 재시도할 수 없는 실패: 이번 오류와 시도 시각을 남기고 FAILED
+	@Override
+	@Transactional
+	public void markFinalFailure(FailedTask failedTask, Exception e) {
+		failedTask.recordFinalFailure(e.getMessage(), e.getClass().getSimpleName(), now());
+		failedTaskRepository.save(failedTask);
+		logFinalFailure(failedTask);
+	}
+
+	// 시도 없이 상태만 정리(재시도 한도를 넘은 기존 작업 등): 마지막 오류와 시도 시각은 그대로 유지
 	@Override
 	@Transactional
 	public void markFailed(FailedTask failedTask) {
@@ -99,7 +109,7 @@ public class FailedTaskServiceImpl implements FailedTaskService {
 		failedTaskRepository.save(failedTask);
 		logFinalFailure(failedTask);
 	}
-
+	
 	@Override
 	@Transactional(readOnly = true)
 	public List<FailedTask> findRetryableTasks() {

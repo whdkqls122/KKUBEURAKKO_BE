@@ -36,4 +36,6 @@ public interface FailedTaskService {
 	List<FailedTask> findRetryableTasks();
 
 	List<FailedTaskResponseDto> findTasks(TaskStatus taskStatus);
+
+	void markFinalFailure(FailedTask failedTask, Exception e);
 }
