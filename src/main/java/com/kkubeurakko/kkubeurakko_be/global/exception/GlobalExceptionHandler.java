@@ -6,6 +6,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import jakarta.persistence.EntityNotFoundException;
 
@@ -42,6 +43,14 @@ public class GlobalExceptionHandler {
 		return ResponseEntity
 			.status(HttpStatus.NOT_FOUND)
 			.body(new ErrorResponse(404, "존재하지 않는 리소스입니다."));
+	}
+
+	// 존재하지 않는 경로 요청이 아래 Exception 핸들러에 잡혀 500이 되지 않도록 404로 응답
+	@ExceptionHandler(NoResourceFoundException.class)
+	public ResponseEntity<ErrorResponse> handleNoResourceFound(NoResourceFoundException e) {
+		return ResponseEntity
+			.status(HttpStatus.NOT_FOUND)
+			.body(new ErrorResponse(404, "요청한 경로를 찾을 수 없습니다."));
 	}
 
 	@ExceptionHandler(RuntimeException.class)
