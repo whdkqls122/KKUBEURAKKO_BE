@@ -108,7 +108,7 @@ class SecurityConfigTest {
 			"POST, /v1/delivery/1",
 			"GET, /v1/coupons/1",
 			"POST, /v1/coupons/1",
-			"PATCH, /v1/coupons/1/1/hide"
+			"PATCH, /v1/coupons/1/1/hide",
 		})
 		@DisplayName("비로그인은 401, 고객은 403, 관리자는 200")
 		void adminOnly(String method, String uri) throws Exception {
@@ -135,7 +135,7 @@ class SecurityConfigTest {
 			"GET, /v1/orders",
 			"POST, /v1/orders",
 			"PATCH, /v1/account/password/me",
-			"GET, /v1/store/1/status"
+			"GET, /v1/store/1/status",
 		})
 		@DisplayName("비로그인은 401, 고객은 200")
 		void loginRequired(String method, String uri) throws Exception {
@@ -158,7 +158,8 @@ class SecurityConfigTest {
 			"GET, /v1/menu/detail/1",
 			"GET, /v1/menu/menu-group",
 			"POST, /v1/admin/login",
-			"PATCH, /v1/account/password"
+			"PATCH, /v1/account/password",
+			"GET, /actuator/prometheus",
 		})
 		@DisplayName("비로그인도 200")
 		void permitAll(String method, String uri) throws Exception {
