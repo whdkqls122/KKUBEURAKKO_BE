@@ -89,3 +89,8 @@ dependencies {
 tasks.named('test') {
     useJUnitPlatform()
 }
+
+// Dockerfile이 build/libs/*.jar 하나만 복사하도록 plain jar는 만들지 않는다
+jar {
+    enabled = false
+}
