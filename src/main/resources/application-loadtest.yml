@@ -25,7 +25,7 @@ spring:
       password: ""
 
   jwt:
-    secret: bG9hZHRlc3Qtand0LXNlY3JldC1rZXktMzItYnl0ZXMh
+    secret: bG9hZHRlc3Qtand0LWtleS0zMi1ieXRlcy1sb25nISE
     access-token-expiry: 3600000
     admin-access-token-expiry: 3600000
     refresh-token-expiry: 86400000
@@ -73,7 +73,7 @@ spring:
       domain: localhost
 
     aes:
-      secret: bG9hZHRlc3QtYWVzLXNlY3JldC1rZXktMzItYnl0ZXMh
+      secret: bG9hZHRlc3QtYWVzLWtleS0zMi1ieXRlcy1sb25nISE
 
     phone-hash:
       secret: bG9hZHRlc3QtcGhvbmUtaGFzaC1rZXktMzItYnl0ZSE=
