@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "GET",
+    "urlPathPattern": "/payments/lt-[1-9][0-9]*-[A-Za-z0-9]+"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "bodyFileName": "payment-get-response.json",
+    "delayDistribution": {
+      "type": "uniform",
+      "lower": 300,
+      "upper": 500
+    }
+  }
+}

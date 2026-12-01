@@ -1,0 +1,17 @@
+{
+  "status": "PAID",
+  "id": "{{request.pathSegments.[1]}}",
+  "transactionId": "tx-{{request.pathSegments.[1]}}",
+  "storeId": "store-loadtest",
+  "amount": {
+    "total": {{regexExtract request.pathSegments.[1] '[0-9]+'}},
+    "taxFree": 0,
+    "vat": 0,
+    "supply": 0,
+    "discount": 0
+  },
+  "method": {
+    "type": "PaymentMethodCard",
+    "details": {}
+  }
+}

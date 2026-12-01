@@ -54,7 +54,9 @@ public class SecurityConfig {
 		"/v1/user/verify-phone", "/v1/user/complete-signup",
 		"/v1/account/id", "/v1/account/id/check", "/v1/account/next-step",
 		"/v1/account/password/verification", "/v1/account/password",
-		"/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**", "/swagger-resources/**", "/webjars/**"
+		"/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**", "/swagger-resources/**", "/webjars/**",
+		// 지표는 loadtest 프로필에서만 노출되고, 다른 프로필에서는 이 경로가 404
+		"/", "/actuator/health", "/actuator/prometheus",
 	};
 
 	private static final String[] CUSTOMER_GET_URLS = {

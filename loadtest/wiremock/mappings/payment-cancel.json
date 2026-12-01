@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "POST",
+    "urlPathPattern": "/payments/[^/]+/cancel"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {},
+    "delayDistribution": {
+      "type": "uniform",
+      "lower": 300,
+      "upper": 500
+    }
+  }
+}

@@ -65,6 +65,10 @@ dependencies {
     //aws health-check
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
 
+    // Micrometer가 모은 지표(응답 시간, Hikari 커넥션, JVM 메모리 등)를 Prometheus 형식으로 /actuator/prometheus에 내보냄
+    // 노출은 loadtest 프로필에서만 켜고, 그 외 프로필에서는 404
+    runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
+
     //aws s3
     implementation 'software.amazon.awssdk:s3'
     implementation platform('software.amazon.awssdk:bom:2.25.60')
@@ -84,4 +88,9 @@ dependencies {
 
 tasks.named('test') {
     useJUnitPlatform()
+}
+
+// Dockerfile이 build/libs/*.jar 하나만 복사하도록 plain jar는 만들지 않는다
+jar {
+    enabled = false
 }
