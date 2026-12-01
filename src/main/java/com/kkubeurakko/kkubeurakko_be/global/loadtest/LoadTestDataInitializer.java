@@ -79,14 +79,20 @@ public class LoadTestDataInitializer {
 	}
 
 	// 주문번호 생성 시 영업일을 계산하므로 하루 종일 영업으로 설정
+	// 관리자 화면의 "매일 같은 시간" 저장(saveSameTime)과 같이 월~일 7개 행으로 저장
 	private void seedBusinessHours(Stores store) {
-		businessHoursRepository.save(StoreBusinessHours.builder()
-			.operationType(OperationType.SAME)
-			.dayOfWeek(BusinessDay.ALLDAY)
-			.openTime(LocalTime.of(0, 0))
-			.closeTime(LocalTime.of(23, 59))
-			.store(store)
-			.build());
+		for (BusinessDay day : BusinessDay.values()) {
+			if (day == BusinessDay.ALLDAY) {
+				continue;
+			}
+			businessHoursRepository.save(StoreBusinessHours.builder()
+				.operationType(OperationType.SAME)
+				.dayOfWeek(day)
+				.openTime(LocalTime.of(0, 0))
+				.closeTime(LocalTime.of(23, 59))
+				.store(store)
+				.build());
+		}
 	}
 
 	private List<Menus> seedMenus(Stores store) {
