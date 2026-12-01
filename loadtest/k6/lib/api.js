@@ -78,3 +78,22 @@ export function createOrder(token, finalAmount, couponNumber = null, discountAmo
     check(res, { '주문 200': (r) => r.status === 200 });
     return res;
 }
+
+export function getOrdersByStatus(token, status) {
+    const res = http.get(
+        `${BASE_URL}/v1/orders/${STORE_ID}/orders?status=${status}`,
+        params(token, 'GET /v1/orders/{storeId}/orders')
+    );
+    check(res, { '관리자 주문 조회 200': (r) => r.status === 200 });
+    return res;
+}
+
+export function acceptOrder(token, orderId, completionTime = 20) {
+    const res = http.patch(
+        `${BASE_URL}/v1/orders/${orderId}/accept?completionTime=${completionTime}`,
+        null,
+        params(token, 'PATCH /v1/orders/{orderId}/accept')
+    );
+    check(res, { '주문 수락 200': (r) => r.status === 200 });
+    return res;
+}

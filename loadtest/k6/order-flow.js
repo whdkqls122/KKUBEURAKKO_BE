@@ -1,11 +1,21 @@
+import { check } from 'k6';
 import exec from 'k6/execution';
-import { Trend } from 'k6/metrics';
-import { customerToken } from './lib/auth.js';
-import { MENU_IDS, MENU_PRICE } from './lib/config.js';
-import { addCartItem, clearCart, createOrder, getMenuDetail, getMenuGroups } from './lib/api.js';
+import { Counter, Trend } from 'k6/metrics';
+import ws from 'k6/ws';
+import { adminToken, customerToken } from './lib/auth.js';
+import { ADMIN_ORIGIN, MENU_IDS, MENU_PRICE, STORE_ID, WS_URL } from './lib/config.js';
+import {
+    acceptOrder,
+    addCartItem,
+    clearCart,
+    createOrder,
+    getMenuDetail,
+    getMenuGroups,
+    getOrdersByStatus,
+} from './lib/api.js';
 
-// 고객 주문 여정 부하 테스트
-// 실행: k6 run -e PROFILE=load1 loadtest/k6/customer-order.js
+// 주문 흐름 부하 테스트: 고객(메뉴 조회, 장바구니 → 주문)과 관리자(웹소켓 알림, 주문 조회·수락)를 동시에 실행
+// 실행: k6 run -e PROFILE=load1 loadtest/k6/order-flow.js
 //   PROFILE: load1(주문 1건/s), load2(주문 5건/s), stress(한계점 탐색)
 //   DURATION: load1·load2의 측정 시간 (기본 5m, 스크립트 확인용으로 30s 등)
 
@@ -13,12 +23,42 @@ const PROFILE = __ENV.PROFILE || 'load1';
 const DURATION = __ENV.DURATION || '5m';
 const BROWSE_PER_ORDER = 20; // 가정: 주문 1건당 메뉴 조회 20건
 const WARMUP = '30s';
+const STRESS_TARGETS = [1, 2, 5, 10, 20, 30];
+const STRESS_RAMP_SECONDS = 30;
+const STRESS_HOLD_SECONDS = 120;
+const ADMIN_POLL_INTERVAL = '5s';
 
 // 워밍업은 901~1000번, 본 측정은 1~900번 사용자를 사용해 장바구니가 겹치지 않게 함
 const MAIN_USERS = { offset: 0, range: 900 };
 const WARMUP_USERS = { offset: 900, range: 100 };
 
 const orderJourney = new Trend('order_journey_duration', true);
+const ordersCreated = new Counter('orders_created');
+const newOrderNotifications = new Counter('new_order_notifications');
+const statusNotifications = new Counter('status_notifications');
+const stompErrors = new Counter('stomp_errors');
+
+function toSeconds(duration) {
+    const matched = /^(\d+)(s|m)$/.exec(duration);
+    if (!matched) {
+        throw new Error(`DURATION 형식이 올바르지 않습니다: ${duration} (예: 30s, 5m)`);
+    }
+    return Number(matched[1]) * (matched[2] === 'm' ? 60 : 1);
+}
+
+function mainSeconds() {
+    if (PROFILE === 'stress') {
+        return STRESS_TARGETS.length * (STRESS_RAMP_SECONDS + STRESS_HOLD_SECONDS);
+    }
+    return toSeconds(DURATION);
+}
+
+// 워밍업부터 본 측정 끝까지의 전체 시간
+const TOTAL_SECONDS = toSeconds(WARMUP) + mainSeconds();
+
+function userEnv(users) {
+    return { USER_OFFSET: String(users.offset), USER_RANGE: String(users.range) };
+}
 
 function constantScenario(execName, rate, duration, startTime, users) {
     return {
@@ -30,15 +70,15 @@ function constantScenario(execName, rate, duration, startTime, users) {
         startTime: startTime,
         preAllocatedVUs: Math.max(10, rate * 2),
         maxVUs: Math.max(50, rate * 10),
-        env: { USER_OFFSET: String(users.offset), USER_RANGE: String(users.range) },
+        env: userEnv(users),
     };
 }
 
-function rampingScenario(execName, targets, stageDuration, startTime, users) {
+function rampingScenario(execName, targets, startTime, users) {
     const stages = [];
     for (const target of targets) {
-        stages.push({ target: target, duration: '30s' }); // 다음 단계로 올라가는 구간
-        stages.push({ target: target, duration: stageDuration }); // 유지 구간
+        stages.push({ target: target, duration: `${STRESS_RAMP_SECONDS}s` }); // 다음 단계로 올라가는 구간
+        stages.push({ target: target, duration: `${STRESS_HOLD_SECONDS}s` }); // 유지 구간
     }
     const max = targets[targets.length - 1];
     return {
@@ -50,7 +90,32 @@ function rampingScenario(execName, targets, stageDuration, startTime, users) {
         preAllocatedVUs: Math.max(10, max * 2),
         maxVUs: Math.max(50, max * 10),
         stages: stages,
-        env: { USER_OFFSET: String(users.offset), USER_RANGE: String(users.range) },
+        env: userEnv(users),
+    };
+}
+
+function adminScenarios() {
+    return {
+        // 관리자 화면 1개가 테스트 내내 웹소켓 연결을 유지
+        admin_socket: {
+            executor: 'per-vu-iterations',
+            exec: 'adminSocket',
+            vus: 1,
+            iterations: 1,
+            startTime: '0s',
+            maxDuration: `${TOTAL_SECONDS + 30}s`,
+        },
+        // 5초마다 대기 주문을 조회해 모두 수락, 수락이 겹치지 않게 VU는 1개만 사용
+        admin_poll: {
+            executor: 'constant-arrival-rate',
+            exec: 'adminAccept',
+            rate: 1,
+            timeUnit: ADMIN_POLL_INTERVAL,
+            duration: `${TOTAL_SECONDS}s`,
+            startTime: '0s',
+            preAllocatedVUs: 1,
+            maxVUs: 1,
+        },
     };
 }
 
@@ -58,6 +123,7 @@ function buildScenarios() {
     const scenarios = {
         warmup_order: constantScenario('order', 1, WARMUP, '0s', WARMUP_USERS),
         warmup_browse: constantScenario('browse', BROWSE_PER_ORDER, WARMUP, '0s', WARMUP_USERS),
+        ...adminScenarios(),
     };
 
     if (PROFILE === 'load1' || PROFILE === 'load2') {
@@ -65,12 +131,10 @@ function buildScenarios() {
         scenarios.order = constantScenario('order', orderRate, DURATION, WARMUP, MAIN_USERS);
         scenarios.browse = constantScenario('browse', orderRate * BROWSE_PER_ORDER, DURATION, WARMUP, MAIN_USERS);
     } else if (PROFILE === 'stress') {
-        const orderTargets = [1, 2, 5, 10, 20, 30];
-        scenarios.order = rampingScenario('order', orderTargets, '2m', WARMUP, MAIN_USERS);
+        scenarios.order = rampingScenario('order', STRESS_TARGETS, WARMUP, MAIN_USERS);
         scenarios.browse = rampingScenario(
             'browse',
-            orderTargets.map((t) => t * BROWSE_PER_ORDER),
-            '2m',
+            STRESS_TARGETS.map((target) => target * BROWSE_PER_ORDER),
             WARMUP,
             MAIN_USERS
         );
@@ -82,14 +146,18 @@ function buildScenarios() {
 
 export const options = {
     scenarios: buildScenarios(),
-    // 워밍업 구간은 판정에서 제외하고 본 측정(order, browse)만 판정
+    // 고객 흐름은 워밍업을 제외한 본 측정(order, browse)만 판정
     thresholds: {
         'http_req_duration{scenario:browse}': ['p(95)<500'],
         'http_req_duration{scenario:order,name:POST /v1/cart}': ['p(95)<500'],
         'http_req_duration{scenario:order,name:POST /v1/orders}': ['p(95)<1000'],
+        'http_req_duration{scenario:admin_poll,name:GET /v1/orders/{storeId}/orders}': ['p(95)<500'],
+        'http_req_duration{scenario:admin_poll,name:PATCH /v1/orders/{orderId}/accept}': ['p(95)<500'],
         'http_req_failed{scenario:browse}': ['rate<0.01'],
         'http_req_failed{scenario:order}': ['rate<0.01'],
+        'http_req_failed{scenario:admin_poll}': ['rate<0.01'],
         'order_journey_duration{scenario:order}': ['p(95)<2000'],
+        stomp_errors: ['count==0'],
     },
     summaryTrendStats: ['avg', 'med', 'p(95)', 'p(99)', 'max'],
 };
@@ -114,6 +182,7 @@ export function order() {
     }
     const res = createOrder(token, MENU_PRICE * quantity);
     if (res.status === 200) {
+        ordersCreated.add(1);
         orderJourney.add(Date.now() - started);
     }
 }
@@ -126,4 +195,76 @@ export function browse() {
     } else {
         getMenuDetail(token, MENU_IDS[iteration % MENU_IDS.length]);
     }
+}
+
+export function adminAccept() {
+    const token = adminToken();
+    const res = getOrdersByStatus(token, 'PENDING');
+    if (res.status !== 200) {
+        return;
+    }
+    const orders = res.json('data') || [];
+    for (const pending of orders) {
+        acceptOrder(token, pending.orderId);
+    }
+}
+
+function stompFrame(command, headers) {
+    const lines = [command];
+    for (const [key, value] of Object.entries(headers)) {
+        lines.push(`${key}:${value}`);
+    }
+    return `${lines.join('\n')}\n\n\0`;
+}
+
+function stompBody(frame) {
+    return frame.substring(frame.indexOf('\n\n') + 2).replace(/\0\s*$/, '');
+}
+
+export function adminSocket() {
+    const token = adminToken();
+    const res = ws.connect(`${WS_URL}/ws`, { headers: { Origin: ADMIN_ORIGIN } }, function (socket) {
+        socket.on('open', function () {
+            socket.send(
+                stompFrame('CONNECT', {
+                    'accept-version': '1.2',
+                    host: 'localhost',
+                    Authorization: `Bearer ${token}`,
+                    'heart-beat': '0,0',
+                })
+            );
+        });
+
+        socket.on('message', function (frame) {
+            const command = frame.split('\n')[0];
+            if (command === 'CONNECTED') {
+                socket.send(stompFrame('SUBSCRIBE', { id: 'sub-0', destination: `/topic/store/${STORE_ID}` }));
+                return;
+            }
+            if (command === 'ERROR') {
+                stompErrors.add(1);
+                console.error(`STOMP 오류: ${frame}`);
+                return;
+            }
+            if (command === 'MESSAGE') {
+                const status = JSON.parse(stompBody(frame)).status;
+                if (status === 'PENDING') {
+                    newOrderNotifications.add(1);
+                } else {
+                    statusNotifications.add(1);
+                }
+            }
+        });
+
+        socket.on('error', function (e) {
+            stompErrors.add(1);
+            console.error(`웹소켓 오류: ${e.error()}`);
+        });
+
+        // 본 측정이 끝나고 마지막 알림까지 받도록 5초 더 유지
+        socket.setTimeout(function () {
+            socket.close();
+        }, (TOTAL_SECONDS + 5) * 1000);
+    });
+    check(res, { '웹소켓 연결 101': (r) => r && r.status === 101 });
 }
