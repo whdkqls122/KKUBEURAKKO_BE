@@ -29,7 +29,8 @@ services:
     image: wiremock/wiremock:3.9.1
     command: ["--global-response-templating", "--verbose"]
     volumes:
-      - ./wiremock:/home/wiremock
+      - ./wiremock/mappings:/home/wiremock/mappings
+      - ./wiremock/__files:/home/wiremock/__files
     ports:
       - "8089:8080"
 
