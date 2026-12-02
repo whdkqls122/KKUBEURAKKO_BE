@@ -28,6 +28,7 @@ const success = new Counter('consistency_success');
 const rejected = new Counter('consistency_rejected');
 const serverErrors = new Counter('server_errors');
 const duplicateUsers = new Counter('duplicate_users');
+const checkedUsers = new Counter('checked_users');
 
 export const options = {
     // 앱이 켜지고 시드 데이터가 들어갈 때까지 기다리는 시간과 장바구니 준비 시간을 포함
@@ -49,6 +50,8 @@ export const options = {
         server_errors: ['count==0'],
         // 성공 0건(전부 거절)도 실패로 판정
         'checks{consistency:once}': ['rate==1'],
+        // 중단된 사용자 없이 지정한 사용자 모두 검사했는지 확인
+        checked_users: [`count==${USERS}`],
     },
 };
 
@@ -142,6 +145,7 @@ function record(responses, label) {
         duplicateUsers.add(1);
     }
     check(succeeded, { [`${label} 한 번만 성공`]: (count) => count === 1 }, { consistency: 'once' });
+    checkedUsers.add(1);
 }
 
 export function coupon() {
