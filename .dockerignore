@@ -1,0 +1,10 @@
+# Dockerfile은 build/libs의 jar만 복사하므로 나머지는 빌드 컨텍스트에서 제외
+.git
+.gradle
+.idea
+out
+src
+gradle
+loadtest
+build/*
+!build/libs

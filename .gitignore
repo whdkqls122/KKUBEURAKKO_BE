@@ -39,3 +39,7 @@ src/main/resources/application-local.yml
 
 ### VS Code ###
 .vscode/
+
+# 부하 테스트 확인용 출력 (결과는 loadtest/results에 JSON으로 남김)
+/*-result*.txt
+/loadtest-result.txt
