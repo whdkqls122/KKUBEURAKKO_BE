@@ -4,7 +4,7 @@ import exec from 'k6/execution';
 import { Counter, Trend } from 'k6/metrics';
 import ws from 'k6/ws';
 import { adminToken, customerToken } from './lib/auth.js';
-import { ADMIN_ORIGIN, BASE_URL, MENU_IDS, MENU_PRICE, STORE_ID, WS_URL } from './lib/config.js';
+import { ADMIN_ORIGIN, BASE_URL, MENU_IDS, MENU_PRICE, STORE_ID, USER_COUNT, WS_URL } from './lib/config.js';
 import {
     acceptOrder,
     addCartItem,
@@ -31,10 +31,6 @@ const STRESS_HOLD_SECONDS = 120;
 const ADMIN_POLL_INTERVAL = '5s';
 const READY_TIMEOUT_SECONDS = 180;
 
-// 워밍업은 901~1000번, 본 측정은 1~900번 사용자를 사용해 장바구니가 겹치지 않게 함
-const MAIN_USERS = { offset: 0, range: 900 };
-const WARMUP_USERS = { offset: 900, range: 100 };
-
 const orderJourney = new Trend('order_journey_duration', true);
 const ordersCreated = new Counter('orders_created');
 const newOrderNotifications = new Counter('new_order_notifications');
@@ -59,11 +55,7 @@ function mainSeconds() {
 // 워밍업부터 본 측정 끝까지의 전체 시간
 const TOTAL_SECONDS = toSeconds(WARMUP) + mainSeconds();
 
-function userEnv(users) {
-    return { USER_OFFSET: String(users.offset), USER_RANGE: String(users.range) };
-}
-
-function constantScenario(execName, rate, duration, startTime, users) {
+function constantScenario(execName, rate, duration, startTime) {
     return {
         executor: 'constant-arrival-rate',
         exec: execName,
@@ -73,11 +65,10 @@ function constantScenario(execName, rate, duration, startTime, users) {
         startTime: startTime,
         preAllocatedVUs: Math.max(10, rate * 2),
         maxVUs: Math.max(50, rate * 10),
-        env: userEnv(users),
     };
 }
 
-function rampingScenario(execName, targets, startTime, users) {
+function rampingScenario(execName, targets, startTime) {
     const stages = [];
     for (const target of targets) {
         stages.push({ target: target, duration: `${STRESS_RAMP_SECONDS}s` }); // 다음 단계로 올라가는 구간
@@ -93,7 +84,6 @@ function rampingScenario(execName, targets, startTime, users) {
         preAllocatedVUs: Math.max(10, max * 2),
         maxVUs: Math.max(50, max * 10),
         stages: stages,
-        env: userEnv(users),
     };
 }
 
@@ -124,22 +114,21 @@ function adminScenarios() {
 
 function buildScenarios() {
     const scenarios = {
-        warmup_order: constantScenario('order', 1, WARMUP, '0s', WARMUP_USERS),
-        warmup_browse: constantScenario('browse', BROWSE_PER_ORDER, WARMUP, '0s', WARMUP_USERS),
+        warmup_order: constantScenario('order', 1, WARMUP, '0s'),
+        warmup_browse: constantScenario('browse', BROWSE_PER_ORDER, WARMUP, '0s'),
         ...adminScenarios(),
     };
 
     if (PROFILE === 'load1' || PROFILE === 'load2') {
         const orderRate = PROFILE === 'load1' ? 1 : 5;
-        scenarios.order = constantScenario('order', orderRate, DURATION, WARMUP, MAIN_USERS);
-        scenarios.browse = constantScenario('browse', orderRate * BROWSE_PER_ORDER, DURATION, WARMUP, MAIN_USERS);
+        scenarios.order = constantScenario('order', orderRate, DURATION, WARMUP);
+        scenarios.browse = constantScenario('browse', orderRate * BROWSE_PER_ORDER, DURATION, WARMUP);
     } else if (PROFILE === 'stress') {
-        scenarios.order = rampingScenario('order', STRESS_TARGETS, WARMUP, MAIN_USERS);
+        scenarios.order = rampingScenario('order', STRESS_TARGETS, WARMUP);
         scenarios.browse = rampingScenario(
             'browse',
             STRESS_TARGETS.map((target) => target * BROWSE_PER_ORDER),
-            WARMUP,
-            MAIN_USERS
+            WARMUP
         );
     } else {
         throw new Error(`알 수 없는 PROFILE: ${PROFILE}`);
@@ -163,6 +152,10 @@ export const options = {
         'http_req_failed{scenario:admin_poll}': ['rate<0.01'],
         'order_journey_duration{scenario:order}': ['p(95)<2000'],
         stomp_errors: ['count==0'],
+        // 연결·구독에 실패했거나 알림을 하나도 받지 못하면 실패로 판정
+        'checks{check:웹소켓 연결 101}': ['rate==1'],
+        'checks{check:STOMP 구독 성공}': ['rate==1'],
+        new_order_notifications: ['count>0'],
     },
     summaryTrendStats: ['avg', 'med', 'p(95)', 'p(99)', 'max'],
 };
@@ -186,14 +179,18 @@ export function setup() {
     throw new Error(`시드 데이터가 ${READY_TIMEOUT_SECONDS}초 안에 준비되지 않았습니다.`);
 }
 
-function pickUserIndex() {
-    const offset = Number(__ENV.USER_OFFSET);
-    const range = Number(__ENV.USER_RANGE);
-    return offset + (exec.scenario.iterationInTest % range) + 1;
+// VU는 한 번에 하나의 반복만 실행하므로, VU 번호로 사용자를 고정하면
+// 동시에 진행 중인 주문 여정이 같은 사용자의 장바구니를 쓰지 않음
+function orderUserIndex() {
+    const vuId = exec.vu.idInTest;
+    if (vuId > USER_COUNT) {
+        throw new Error(`VU 번호(${vuId})가 시드 사용자 수(${USER_COUNT})보다 큽니다.`);
+    }
+    return vuId;
 }
 
 export function order() {
-    const userIndex = pickUserIndex();
+    const userIndex = orderUserIndex();
     const token = customerToken(userIndex);
     const menuId = MENU_IDS[userIndex % MENU_IDS.length];
     const quantity = 1 + (userIndex % 2); // 1개·2개 주문을 섞어 금액이 달라지게 함
@@ -211,9 +208,10 @@ export function order() {
     }
 }
 
+// 메뉴 조회는 장바구니를 쓰지 않으므로 사용자가 겹쳐도 됨
 export function browse() {
     const iteration = exec.scenario.iterationInTest;
-    const token = customerToken(pickUserIndex());
+    const token = customerToken((iteration % USER_COUNT) + 1);
     if (iteration % 2 === 0) {
         getMenuGroups(token);
     } else {
@@ -247,6 +245,8 @@ function stompBody(frame) {
 
 export function adminSocket() {
     const token = adminToken();
+    let subscribed = false;
+
     const res = ws.connect(`${WS_URL}/ws`, { headers: { Origin: ADMIN_ORIGIN } }, function (socket) {
         socket.on('open', function () {
             socket.send(
@@ -263,6 +263,7 @@ export function adminSocket() {
             const command = frame.split('\n')[0];
             if (command === 'CONNECTED') {
                 socket.send(stompFrame('SUBSCRIBE', { id: 'sub-0', destination: `/topic/store/${STORE_ID}` }));
+                subscribed = true;
                 return;
             }
             if (command === 'ERROR') {
@@ -290,5 +291,7 @@ export function adminSocket() {
             socket.close();
         }, (TOTAL_SECONDS + 5) * 1000);
     });
+
     check(res, { '웹소켓 연결 101': (r) => r && r.status === 101 });
+    check(subscribed, { 'STOMP 구독 성공': (value) => value === true });
 }

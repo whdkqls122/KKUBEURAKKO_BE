@@ -11,5 +11,5 @@ export const ADMIN_ORIGIN = __ENV.ADMIN_ORIGIN || 'http://localhost:5173';
 export const STORE_ID = 1;
 export const MENU_IDS = [1, 2, 3, 4, 5];
 export const MENU_PRICE = 18000;
-export const USER_COUNT = 1000;
+export const USER_COUNT = 10000;
 export const COUPON_ID = 1;

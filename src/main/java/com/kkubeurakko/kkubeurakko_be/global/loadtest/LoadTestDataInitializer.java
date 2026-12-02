@@ -53,7 +53,7 @@ public class LoadTestDataInitializer {
 	static final int MENU_COUNT = 5;
 	// WireMock PortOne mock의 결제 금액과 같아야 주문이 통과함
 	static final int MENU_PRICE = 18000;
-	static final int USER_COUNT = 1000;
+	static final int USER_COUNT = 10_000;
 	static final int COUPON_QUANTITY = 100_000;
 
 	private final StoreRepository storeRepository;
