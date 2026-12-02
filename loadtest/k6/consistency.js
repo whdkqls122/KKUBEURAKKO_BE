@@ -41,11 +41,14 @@ export const options = {
             maxDuration: '2m',
         },
     },
-    // 사용자 1명의 요청이 실제로 동시에 나가도록 호스트당 동시 요청 수를 맞춤
+    // 사용자 1명의 요청이 실제로 동시에 나가도록 전체·호스트당 동시 요청 수를 맞춤 (k6 batch 기본값은 20)
+    batch: CONCURRENCY,
     batchPerHost: CONCURRENCY,
     thresholds: {
         duplicate_users: ['count==0'],
         server_errors: ['count==0'],
+        // 성공 0건(전부 거절)도 실패로 판정
+        'checks{consistency:once}': ['rate==1'],
     },
 };
 
@@ -138,7 +141,7 @@ function record(responses, label) {
     if (succeeded > 1) {
         duplicateUsers.add(1);
     }
-    check(succeeded, { [`${label} 한 번만 성공`]: (count) => count === 1 });
+    check(succeeded, { [`${label} 한 번만 성공`]: (count) => count === 1 }, { consistency: 'once' });
 }
 
 export function coupon() {
