@@ -1,9 +1,10 @@
-import { check } from 'k6';
+import http from 'k6/http';
+import { check, sleep } from 'k6';
 import exec from 'k6/execution';
 import { Counter, Trend } from 'k6/metrics';
 import ws from 'k6/ws';
 import { adminToken, customerToken } from './lib/auth.js';
-import { ADMIN_ORIGIN, MENU_IDS, MENU_PRICE, STORE_ID, WS_URL } from './lib/config.js';
+import { ADMIN_ORIGIN, BASE_URL, MENU_IDS, MENU_PRICE, STORE_ID, WS_URL } from './lib/config.js';
 import {
     acceptOrder,
     addCartItem,
@@ -18,6 +19,7 @@ import {
 // 실행: k6 run -e PROFILE=load1 loadtest/k6/order-flow.js
 //   PROFILE: load1(주문 1건/s), load2(주문 5건/s), stress(한계점 탐색)
 //   DURATION: load1·load2의 측정 시간 (기본 5m, 스크립트 확인용으로 30s 등)
+// 이전 실행 데이터가 남아 있으면 결과가 섞이므로, Redis 초기화와 앱 재시작 후 실행
 
 const PROFILE = __ENV.PROFILE || 'load1';
 const DURATION = __ENV.DURATION || '5m';
@@ -27,6 +29,7 @@ const STRESS_TARGETS = [1, 2, 5, 10, 20, 30];
 const STRESS_RAMP_SECONDS = 30;
 const STRESS_HOLD_SECONDS = 120;
 const ADMIN_POLL_INTERVAL = '5s';
+const READY_TIMEOUT_SECONDS = 180;
 
 // 워밍업은 901~1000번, 본 측정은 1~900번 사용자를 사용해 장바구니가 겹치지 않게 함
 const MAIN_USERS = { offset: 0, range: 900 };
@@ -145,6 +148,8 @@ function buildScenarios() {
 }
 
 export const options = {
+    // 앱이 켜지고 시드 데이터가 들어갈 때까지 기다리는 시간을 포함
+    setupTimeout: `${READY_TIMEOUT_SECONDS + 10}s`,
     scenarios: buildScenarios(),
     // 고객 흐름은 워밍업을 제외한 본 측정(order, browse)만 판정
     thresholds: {
@@ -161,6 +166,25 @@ export const options = {
     },
     summaryTrendStats: ['avg', 'med', 'p(95)', 'p(99)', 'max'],
 };
+
+// 메뉴 조회는 Redis 캐시로 응답할 수 있어 시드 준비 여부를 알 수 없음
+// 장바구니 조회는 DB의 사용자가 있어야 200이 되고, 시드는 한 트랜잭션이라 사용자가 보이면 모두 준비된 상태
+export function setup() {
+    const token = customerToken(1);
+    for (let i = 0; i < READY_TIMEOUT_SECONDS; i++) {
+        const res = http.get(`${BASE_URL}/v1/cart`, {
+            headers: { Authorization: `Bearer ${token}` },
+            tags: { name: 'setup ready' },
+            responseCallback: http.expectedStatuses({ min: 200, max: 599 }),
+        });
+        if (res.status === 200) {
+            console.log(`시드 데이터 준비 완료 (${i}초 대기)`);
+            return;
+        }
+        sleep(1);
+    }
+    throw new Error(`시드 데이터가 ${READY_TIMEOUT_SECONDS}초 안에 준비되지 않았습니다.`);
+}
 
 function pickUserIndex() {
     const offset = Number(__ENV.USER_OFFSET);
