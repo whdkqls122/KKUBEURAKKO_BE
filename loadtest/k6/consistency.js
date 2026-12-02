@@ -1,58 +1,176 @@
 import http from 'k6/http';
 import { check, sleep } from 'k6';
-import { Counter } from 'k6/metrics';
-import { customerToken } from './lib/auth.js';
-import { BASE_URL, COUPON_ID, MENU_IDS, MENU_PRICE } from './lib/config.js';
-import { addCartItem, clearCart, paymentId } from './lib/api.js';
+import exec from 'k6/execution';
+import { Counter, Trend } from 'k6/metrics';
+import ws from 'k6/ws';
+import { adminToken, customerToken } from './lib/auth.js';
+import { ADMIN_ORIGIN, BASE_URL, MENU_IDS, MENU_PRICE, STORE_ID, WS_URL } from './lib/config.js';
+import {
+    acceptOrder,
+    addCartItem,
+    clearCart,
+    createOrder,
+    getMenuDetail,
+    getMenuGroups,
+    getOrdersByStatus,
+} from './lib/api.js';
 
-// 정합성 테스트: 같은 사용자가 같은 요청을 동시에 보냈을 때 한 번만 처리되는지 확인
-// 실행: k6 run -e TARGET=coupon loadtest/k6/consistency.js
-//   TARGET: coupon(같은 쿠폰 동시 발급), payment(같은 결제 ID로 동시 주문), cart(서로 다른 사용자의 장바구니 동시 담기)
-//   USERS: 동시에 시작하는 사용자 수 (기본 100)
-//   CONCURRENCY: 사용자 1명이 동시에 보내는 같은 요청 수 (기본 5, cart는 사용하지 않음)
+// 주문 흐름 부하 테스트: 고객(메뉴 조회, 장바구니 → 주문)과 관리자(웹소켓 알림, 주문 조회·수락)를 동시에 실행
+// 실행: k6 run -e PROFILE=load1 loadtest/k6/order-flow.js
+//   PROFILE: load1(주문 1건/s), load2(주문 5건/s), stress(한계점 탐색)
+//   DURATION: load1·load2의 측정 시간 (기본 5m, 스크립트 확인용으로 30s 등)
 // 이전 실행 데이터가 남아 있으면 결과가 섞이므로, Redis 초기화와 앱 재시작 후 실행
 
-const TARGET = __ENV.TARGET || 'coupon';
-const USERS = Number(__ENV.USERS || 100);
-const CONCURRENCY = Number(__ENV.CONCURRENCY || 5);
+const PROFILE = __ENV.PROFILE || 'load1';
+const DURATION = __ENV.DURATION || '5m';
+const BROWSE_PER_ORDER = 20; // 가정: 주문 1건당 메뉴 조회 20건
+const WARMUP = '30s';
+const STRESS_TARGETS = [1, 2, 5, 10, 20, 30];
+const STRESS_RAMP_SECONDS = 30;
+const STRESS_HOLD_SECONDS = 120;
+const ADMIN_POLL_INTERVAL = '5s';
 const READY_TIMEOUT_SECONDS = 180;
 
-// 시나리오마다 다른 사용자 번호를 사용해 서로 겹치지 않게 함
-const USER_OFFSETS = { coupon: 0, cart: 300, payment: 500 };
-if (!(TARGET in USER_OFFSETS)) {
-    throw new Error(`알 수 없는 TARGET: ${TARGET} (coupon, payment, cart)`);
-}
-const USER_OFFSET = USER_OFFSETS[TARGET];
+// 워밍업은 901~1000번, 본 측정은 1~900번 사용자를 사용해 장바구니가 겹치지 않게 함
+const MAIN_USERS = { offset: 0, range: 900 };
+const WARMUP_USERS = { offset: 900, range: 100 };
 
-const success = new Counter('consistency_success');
-const rejected = new Counter('consistency_rejected');
-const serverErrors = new Counter('server_errors');
-const duplicateUsers = new Counter('duplicate_users');
+const orderJourney = new Trend('order_journey_duration', true);
+const ordersCreated = new Counter('orders_created');
+const newOrderNotifications = new Counter('new_order_notifications');
+const statusNotifications = new Counter('status_notifications');
+const stompErrors = new Counter('stomp_errors');
+
+function toSeconds(duration) {
+    const matched = /^(\d+)(s|m)$/.exec(duration);
+    if (!matched) {
+        throw new Error(`DURATION 형식이 올바르지 않습니다: ${duration} (예: 30s, 5m)`);
+    }
+    return Number(matched[1]) * (matched[2] === 'm' ? 60 : 1);
+}
+
+function mainSeconds() {
+    if (PROFILE === 'stress') {
+        return STRESS_TARGETS.length * (STRESS_RAMP_SECONDS + STRESS_HOLD_SECONDS);
+    }
+    return toSeconds(DURATION);
+}
+
+// 워밍업부터 본 측정 끝까지의 전체 시간
+const TOTAL_SECONDS = toSeconds(WARMUP) + mainSeconds();
+
+function userEnv(users) {
+    return { USER_OFFSET: String(users.offset), USER_RANGE: String(users.range) };
+}
+
+function constantScenario(execName, rate, duration, startTime, users) {
+    return {
+        executor: 'constant-arrival-rate',
+        exec: execName,
+        rate: rate,
+        timeUnit: '1s',
+        duration: duration,
+        startTime: startTime,
+        preAllocatedVUs: Math.max(10, rate * 2),
+        maxVUs: Math.max(50, rate * 10),
+        env: userEnv(users),
+    };
+}
+
+function rampingScenario(execName, targets, startTime, users) {
+    const stages = [];
+    for (const target of targets) {
+        stages.push({ target: target, duration: `${STRESS_RAMP_SECONDS}s` }); // 다음 단계로 올라가는 구간
+        stages.push({ target: target, duration: `${STRESS_HOLD_SECONDS}s` }); // 유지 구간
+    }
+    const max = targets[targets.length - 1];
+    return {
+        executor: 'ramping-arrival-rate',
+        exec: execName,
+        startRate: targets[0],
+        timeUnit: '1s',
+        startTime: startTime,
+        preAllocatedVUs: Math.max(10, max * 2),
+        maxVUs: Math.max(50, max * 10),
+        stages: stages,
+        env: userEnv(users),
+    };
+}
+
+function adminScenarios() {
+    return {
+        // 관리자 화면 1개가 테스트 내내 웹소켓 연결을 유지
+        admin_socket: {
+            executor: 'per-vu-iterations',
+            exec: 'adminSocket',
+            vus: 1,
+            iterations: 1,
+            startTime: '0s',
+            maxDuration: `${TOTAL_SECONDS + 30}s`,
+        },
+        // 5초마다 대기 주문을 조회해 모두 수락, 수락이 겹치지 않게 VU는 1개만 사용
+        admin_poll: {
+            executor: 'constant-arrival-rate',
+            exec: 'adminAccept',
+            rate: 1,
+            timeUnit: ADMIN_POLL_INTERVAL,
+            duration: `${TOTAL_SECONDS}s`,
+            startTime: '0s',
+            preAllocatedVUs: 1,
+            maxVUs: 1,
+        },
+    };
+}
+
+function buildScenarios() {
+    const scenarios = {
+        warmup_order: constantScenario('order', 1, WARMUP, '0s', WARMUP_USERS),
+        warmup_browse: constantScenario('browse', BROWSE_PER_ORDER, WARMUP, '0s', WARMUP_USERS),
+        ...adminScenarios(),
+    };
+
+    if (PROFILE === 'load1' || PROFILE === 'load2') {
+        const orderRate = PROFILE === 'load1' ? 1 : 5;
+        scenarios.order = constantScenario('order', orderRate, DURATION, WARMUP, MAIN_USERS);
+        scenarios.browse = constantScenario('browse', orderRate * BROWSE_PER_ORDER, DURATION, WARMUP, MAIN_USERS);
+    } else if (PROFILE === 'stress') {
+        scenarios.order = rampingScenario('order', STRESS_TARGETS, WARMUP, MAIN_USERS);
+        scenarios.browse = rampingScenario(
+            'browse',
+            STRESS_TARGETS.map((target) => target * BROWSE_PER_ORDER),
+            WARMUP,
+            MAIN_USERS
+        );
+    } else {
+        throw new Error(`알 수 없는 PROFILE: ${PROFILE}`);
+    }
+    return scenarios;
+}
 
 export const options = {
-    // 앱이 켜지고 시드 데이터가 들어갈 때까지 기다리는 시간과 장바구니 준비 시간을 포함
-    setupTimeout: `${READY_TIMEOUT_SECONDS + 120}s`,
-    scenarios: {
-        [TARGET]: {
-            executor: 'per-vu-iterations',
-            exec: TARGET,
-            vus: USERS,
-            iterations: 1,
-            maxDuration: '2m',
-        },
-    },
-    // 사용자 1명의 요청이 실제로 동시에 나가도록 호스트당 동시 요청 수를 맞춤
-    batchPerHost: CONCURRENCY,
+    // 앱이 켜지고 시드 데이터가 들어갈 때까지 기다리는 시간을 포함
+    setupTimeout: `${READY_TIMEOUT_SECONDS + 10}s`,
+    scenarios: buildScenarios(),
+    // 고객 흐름은 워밍업을 제외한 본 측정(order, browse)만 판정
     thresholds: {
-        duplicate_users: ['count==0'],
-        server_errors: ['count==0'],
+        'http_req_duration{scenario:browse}': ['p(95)<500'],
+        'http_req_duration{scenario:order,name:POST /v1/cart}': ['p(95)<500'],
+        'http_req_duration{scenario:order,name:POST /v1/orders}': ['p(95)<1000'],
+        'http_req_duration{scenario:admin_poll,name:GET /v1/orders/{storeId}/orders}': ['p(95)<500'],
+        'http_req_duration{scenario:admin_poll,name:PATCH /v1/orders/{orderId}/accept}': ['p(95)<500'],
+        'http_req_failed{scenario:browse}': ['rate<0.01'],
+        'http_req_failed{scenario:order}': ['rate<0.01'],
+        'http_req_failed{scenario:admin_poll}': ['rate<0.01'],
+        'order_journey_duration{scenario:order}': ['p(95)<2000'],
+        stomp_errors: ['count==0'],
     },
+    summaryTrendStats: ['avg', 'med', 'p(95)', 'p(99)', 'max'],
 };
 
 // 메뉴 조회는 Redis 캐시로 응답할 수 있어 시드 준비 여부를 알 수 없음
 // 장바구니 조회는 DB의 사용자가 있어야 200이 되고, 시드는 한 트랜잭션이라 사용자가 보이면 모두 준비된 상태
-function waitForSeed() {
-    const token = customerToken(USER_OFFSET + 1);
+export function setup() {
+    const token = customerToken(1);
     for (let i = 0; i < READY_TIMEOUT_SECONDS; i++) {
         const res = http.get(`${BASE_URL}/v1/cart`, {
             headers: { Authorization: `Bearer ${token}` },
@@ -68,112 +186,109 @@ function waitForSeed() {
     throw new Error(`시드 데이터가 ${READY_TIMEOUT_SECONDS}초 안에 준비되지 않았습니다.`);
 }
 
-// 결제 테스트는 주문 동시 요청만 보기 위해 장바구니를 미리 한 명씩 채워 둠
-function prepareCarts() {
-    for (let vu = 1; vu <= USERS; vu++) {
-        const token = customerToken(USER_OFFSET + vu);
-        clearCart(token);
-        const res = addCartItem(token, MENU_IDS[0], 1);
-        if (res.status !== 200) {
-            throw new Error(`장바구니 준비 실패 (사용자 ${USER_OFFSET + vu}): ${res.status} ${res.body}`);
-        }
-    }
-    console.log(`장바구니 준비 완료 (${USERS}명)`);
+function pickUserIndex() {
+    const offset = Number(__ENV.USER_OFFSET);
+    const range = Number(__ENV.USER_RANGE);
+    return offset + (exec.scenario.iterationInTest % range) + 1;
 }
 
-export function setup() {
-    waitForSeed();
-    if (TARGET === 'payment') {
-        prepareCarts();
+export function order() {
+    const userIndex = pickUserIndex();
+    const token = customerToken(userIndex);
+    const menuId = MENU_IDS[userIndex % MENU_IDS.length];
+    const quantity = 1 + (userIndex % 2); // 1개·2개 주문을 섞어 금액이 달라지게 함
+
+    const started = Date.now();
+    clearCart(token);
+    const cart = addCartItem(token, menuId, quantity);
+    if (cart.status !== 200) {
+        return;
+    }
+    const res = createOrder(token, MENU_PRICE * quantity);
+    if (res.status === 200) {
+        ordersCreated.add(1);
+        orderJourney.add(Date.now() - started);
     }
 }
 
-// 중복 요청은 4xx로 거절되는 것이 정상이므로 4xx는 실패로 집계하지 않음
-function params(token, name) {
-    return {
-        headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-        },
-        tags: { name: name },
-        responseCallback: http.expectedStatuses({ min: 200, max: 499 }),
-    };
+export function browse() {
+    const iteration = exec.scenario.iterationInTest;
+    const token = customerToken(pickUserIndex());
+    if (iteration % 2 === 0) {
+        getMenuGroups(token);
+    } else {
+        getMenuDetail(token, MENU_IDS[iteration % MENU_IDS.length]);
+    }
 }
 
-function sendConcurrently(request) {
-    const requests = [];
-    for (let i = 0; i < CONCURRENCY; i++) {
-        requests.push(request);
+export function adminAccept() {
+    const token = adminToken();
+    const res = getOrdersByStatus(token, 'PENDING');
+    if (res.status !== 200) {
+        return;
     }
-    return http.batch(requests);
+    const orders = res.json('data') || [];
+    for (const pending of orders) {
+        acceptOrder(token, pending.orderId);
+    }
 }
 
-function record(responses, label) {
-    let succeeded = 0;
-    let firstRejected = null;
-    let firstUnexpected = null;
-    for (const res of responses) {
-        if (res.status === 200) {
-            succeeded++;
-            success.add(1);
-        } else if (res.status >= 400 && res.status < 500) {
-            rejected.add(1);
-            firstRejected = firstRejected || res;
-        } else {
-            // 5xx 또는 status 0(연결 실패)
-            serverErrors.add(1);
-            firstUnexpected = firstUnexpected || res;
-        }
+function stompFrame(command, headers) {
+    const lines = [command];
+    for (const [key, value] of Object.entries(headers)) {
+        lines.push(`${key}:${value}`);
     }
-    // 거절 사유는 첫 번째 사용자 것만 남겨 어떤 이유로 거절됐는지 확인
-    if (__VU === 1 && firstRejected) {
-        console.log(`${label} 거절 응답 예시: ${firstRejected.status} ${firstRejected.body}`);
-    }
-    // 예상하지 못한 응답은 사용자당 한 번만 기록해 로그가 넘치지 않게 함
-    if (firstUnexpected) {
-        console.warn(
-            `${label} 예상하지 못한 응답: ${firstUnexpected.status} ${firstUnexpected.error || firstUnexpected.body}`
-        );
-    }
-    if (succeeded > 1) {
-        duplicateUsers.add(1);
-    }
-    check(succeeded, { [`${label} 한 번만 성공`]: (count) => count === 1 });
+    return `${lines.join('\n')}\n\n\0`;
 }
 
-export function coupon() {
-    const token = customerToken(USER_OFFSET + __VU);
-    const request = [
-        'POST',
-        `${BASE_URL}/v1/coupons/issued/${COUPON_ID}`,
-        null,
-        params(token, 'POST /v1/coupons/issued/{couponId}'),
-    ];
-    record(sendConcurrently(request), '쿠폰 발급');
+function stompBody(frame) {
+    return frame.substring(frame.indexOf('\n\n') + 2).replace(/\0\s*$/, '');
 }
 
-export function payment() {
-    const token = customerToken(USER_OFFSET + __VU);
-    // 같은 결제 ID를 담은 같은 주문 요청을 동시에 보냄 (장바구니는 setup에서 준비)
-    const body = JSON.stringify({
-        orderType: 'TAKEOUT',
-        couponNumber: null,
-        paymentId: paymentId(MENU_PRICE),
-        isCashReceipt: false,
-        totalAmount: MENU_PRICE,
-        discountAmount: 0,
+export function adminSocket() {
+    const token = adminToken();
+    const res = ws.connect(`${WS_URL}/ws`, { headers: { Origin: ADMIN_ORIGIN } }, function (socket) {
+        socket.on('open', function () {
+            socket.send(
+                stompFrame('CONNECT', {
+                    'accept-version': '1.2',
+                    host: 'localhost',
+                    Authorization: `Bearer ${token}`,
+                    'heart-beat': '0,0',
+                })
+            );
+        });
+
+        socket.on('message', function (frame) {
+            const command = frame.split('\n')[0];
+            if (command === 'CONNECTED') {
+                socket.send(stompFrame('SUBSCRIBE', { id: 'sub-0', destination: `/topic/store/${STORE_ID}` }));
+                return;
+            }
+            if (command === 'ERROR') {
+                stompErrors.add(1);
+                console.error(`STOMP 오류: ${frame}`);
+                return;
+            }
+            if (command === 'MESSAGE') {
+                const status = JSON.parse(stompBody(frame)).status;
+                if (status === 'PENDING') {
+                    newOrderNotifications.add(1);
+                } else {
+                    statusNotifications.add(1);
+                }
+            }
+        });
+
+        socket.on('error', function (e) {
+            stompErrors.add(1);
+            console.error(`웹소켓 오류: ${e.error()}`);
+        });
+
+        // 본 측정이 끝나고 마지막 알림까지 받도록 5초 더 유지
+        socket.setTimeout(function () {
+            socket.close();
+        }, (TOTAL_SECONDS + 5) * 1000);
     });
-    const request = ['POST', `${BASE_URL}/v1/orders`, body, params(token, 'POST /v1/orders')];
-    record(sendConcurrently(request), '같은 결제 ID 주문');
-}
-
-// 서로 다른 사용자 100명이 동시에 장바구니에 담기만 함 (중복 판정 대상이 아님)
-export function cart() {
-    const token = customerToken(USER_OFFSET + __VU);
-    const res = http.post(
-        `${BASE_URL}/v1/cart`,
-        JSON.stringify({ menuId: MENU_IDS[0], quantity: 1, optionIdList: [] }),
-        params(token, 'POST /v1/cart')
-    );
-    record([res], '장바구니 담기');
+    check(res, { '웹소켓 연결 101': (r) => r && r.status === 101 });
 }
