@@ -28,7 +28,7 @@ import lombok.NoArgsConstructor;
 @Getter
 public class Payments extends BaseEntity {
 	@Id
-	@GeneratedValue(strategy = GenerationType.AUTO)
+	@GeneratedValue(strategy = GenerationType.IDENTITY)
 	@Column(name = "payments_id")
 	private Long id;
 
