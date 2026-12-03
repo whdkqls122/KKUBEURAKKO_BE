@@ -30,7 +30,7 @@ import lombok.NoArgsConstructor;
 @Getter
 public class OrderItems {
 	@Id
-	@GeneratedValue(strategy = GenerationType.AUTO)
+	@GeneratedValue(strategy = GenerationType.IDENTITY)
 	@Column(name = "order_items_id")
 	private Long id;
 
