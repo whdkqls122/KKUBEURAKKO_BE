@@ -11,6 +11,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 import lombok.AccessLevel;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -18,12 +19,21 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 @Entity
-@Table(name = "Users_Coupons")
+@Table(
+	name = "Users_Coupons",
+	uniqueConstraints = @UniqueConstraint(
+		name = UsersCoupons.USER_COUPON_UNIQUE,
+		columnNames = {"users_number", "coupons_id"}
+	)
+)
+
 @AllArgsConstructor(access = AccessLevel.PRIVATE)
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 @Builder
 @Getter
 public class UsersCoupons {
+	public static final String USER_COUPON_UNIQUE = "uk_users_coupons_user_coupon";
+
 	@Id
 	@GeneratedValue(strategy = GenerationType.IDENTITY) // AUTO_INCREMENT
 	@Column(name = "users_coupons_id")
