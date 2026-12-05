@@ -4,6 +4,7 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -95,10 +96,17 @@ public class CouponServiceImpl implements CouponService {
 				.isUsed(false)
 				.build();
 
+			// 같은 사용자의 동시 요청은 위 발급 여부 조회를 함께 통과할 수 있어 unique 제약으로 막고,
+			// 위반을 이 메서드 안에서 바로 확인하려고 즉시 flush
+			userCouponRepository.saveAndFlush(userCoupon);
 			log.info("쿠폰 발급 성공");
-			userCouponRepository.save(userCoupon);
 		} catch (IllegalStateException e) {
 			throw new DuplicatedCouponNumberException(e.getMessage(), e);
+		} catch (DataIntegrityViolationException e) {
+			if (isDuplicateIssue(e)) {
+				throw new IllegalArgumentException("이미 발급받은 쿠폰입니다.", e);
+			}
+			throw e;
 		}
 	}
 
@@ -282,5 +290,11 @@ public class CouponServiceImpl implements CouponService {
 			.status(Status.OFFER)
 			.store(store)
 			.build();
+	}
+
+	// 쿠폰 번호 중복 등 다른 제약 위반은 그대로 두고, 같은 사용자·쿠폰 중복만 구분
+	private boolean isDuplicateIssue(DataIntegrityViolationException e) {
+		String message = e.getMostSpecificCause().getMessage();
+		return message != null && message.contains(UsersCoupons.USER_COUPON_UNIQUE);
 	}
 }

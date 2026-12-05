@@ -3,6 +3,7 @@ package com.kkubeurakko.kkubeurakko_be.domain.coupons.service;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 
 import com.kkubeurakko.kkubeurakko_be.TestFixture;
 import com.kkubeurakko.kkubeurakko_be.domain.coupons.dto.CouponCreateRequest;
@@ -133,9 +135,8 @@ class CouponServiceImplTest {
 		couponService.issueCoupon(1L, oauthUser);
 
 		assertThat(coupon1.getQuantity()).isEqualTo(9);
-		verify(userCouponRepository).save(any(UsersCoupons.class));
+		verify(userCouponRepository).saveAndFlush(any(UsersCoupons.class));
 	}
-
 	@Test
 	@DisplayName("이미 발급받은 쿠폰을 발급 받으려 할 때 예외가 발생하는지 검증한다.")
 	void issueCouponAlreadyIssued() {
@@ -150,6 +151,39 @@ class CouponServiceImplTest {
 		assertThatThrownBy(() -> couponService.issueCoupon(1L, oauthUser))
 			.isInstanceOf(IllegalArgumentException.class)
 			.hasMessage("이미 발급받은 쿠폰입니다.");
+	}
+
+	@Test
+	@DisplayName("동시 발급으로 사용자·쿠폰 unique 제약을 위반하면 이미 발급받은 쿠폰 예외로 바꾼다")
+	void issueCouponUniqueViolation() {
+		CustomOAuth2User oauthUser = mock(CustomOAuth2User.class);
+		when(oauthUser.getName()).thenReturn("U123");
+		when(userService.getUser("U123")).thenReturn(testUser);
+		when(couponRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(coupon1));
+		when(userCouponRepository.existsByUserUserNumberAndCouponId("U123", 1L)).thenReturn(false);
+		when(userCouponRepository.saveAndFlush(any(UsersCoupons.class)))
+			.thenThrow(new DataIntegrityViolationException("중복 발급", new SQLIntegrityConstraintViolationException(
+				"Duplicate entry 'U123-1' for key 'users_coupons." + UsersCoupons.USER_COUPON_UNIQUE + "'")));
+
+		assertThatThrownBy(() -> couponService.issueCoupon(1L, oauthUser))
+			.isInstanceOf(IllegalArgumentException.class)
+			.hasMessage("이미 발급받은 쿠폰입니다.");
+	}
+
+	@Test
+	@DisplayName("사용자·쿠폰 중복이 아닌 제약 위반은 그대로 던진다")
+	void issueCouponOtherViolation() {
+		CustomOAuth2User oauthUser = mock(CustomOAuth2User.class);
+		when(oauthUser.getName()).thenReturn("U123");
+		when(userService.getUser("U123")).thenReturn(testUser);
+		when(couponRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(coupon1));
+		when(userCouponRepository.existsByUserUserNumberAndCouponId("U123", 1L)).thenReturn(false);
+		DataIntegrityViolationException other = new DataIntegrityViolationException("쿠폰 번호 중복",
+			new SQLIntegrityConstraintViolationException("Duplicate entry 'abc' for key 'users_coupons.coupons_number'"));
+		when(userCouponRepository.saveAndFlush(any(UsersCoupons.class))).thenThrow(other);
+
+		assertThatThrownBy(() -> couponService.issueCoupon(1L, oauthUser))
+			.isSameAs(other);
 	}
 
 	@Test
@@ -214,7 +248,7 @@ class CouponServiceImplTest {
 		assertThat(realCoupon.getQuantity())
 			.isBetween(0, 10);
 
-		verify(userCouponRepository, atMost(10)).save(any(UsersCoupons.class));
+		verify(userCouponRepository, atMost(10)).saveAndFlush(any(UsersCoupons.class));
 
 		executor.shutdown();
 	}
