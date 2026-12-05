@@ -15,7 +15,8 @@
 --
 -- 중복 정리 정책
 --   - (사용자, 쿠폰)마다 1장만 남긴다. 주문이 참조하는 쿠폰 → 사용한 쿠폰 → 가장 먼저 발급된 쿠폰 순으로 남길 쿠폰을 고른다
---   - 나머지는 지우기 전에 users_coupons_duplicate_archive에 원본과 참조하던 주문 번호를 그대로 보관한다
+--   - 나머지는 지우기 전에 users_coupons_duplicate_archive에 원본을, users_coupons_duplicate_archive_orders에
+--     참조하던 주문을 주문마다 한 줄씩 보관한다 (주문 수와 관계없이 잘리지 않도록 목록 문자열로 합치지 않는다)
 --   - 나머지를 참조하던 주문은 남긴 쿠폰을 참조하도록 옮기고, 묶음 중 하나라도 사용했으면 남긴 쿠폰을 사용 처리한다
 --   - 쿠폰 수량은 발급할 때마다 1씩 차감되므로(일반 발급·설문 보상·선물 쿠폰 모두), 사용하지 않았고
 --     주문도 참조하지 않는 중복만큼 되돌린다. 이미 할인에 쓰인 중복은 되돌리지 않는다
@@ -42,8 +43,14 @@ CREATE TABLE IF NOT EXISTS users_coupons_duplicate_archive (
     coupons_id            BIGINT       NOT NULL,
     coupons_number        VARCHAR(19)  NOT NULL,
     is_used               BOOLEAN      NOT NULL,
-    referenced_order_ids  VARCHAR(1000) NULL,
     archived_at           DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+-- 지운 쿠폰을 참조하던 주문 (주문마다 한 줄)
+CREATE TABLE IF NOT EXISTS users_coupons_duplicate_archive_orders (
+                                                                      users_coupons_id BIGINT NOT NULL,
+                                                                      orders_id        BIGINT NOT NULL,
+                                                                      PRIMARY KEY (users_coupons_id, orders_id)
     );
 
 START TRANSACTION;
@@ -84,20 +91,22 @@ FROM dup_rows r
          JOIN dup_keep k ON k.users_number = r.users_number AND k.coupons_id = r.coupons_id
 WHERE r.users_coupons_id <> k.keep_id;
 
--- 4. 지울 쿠폰을 원본 그대로 보관
+-- 4. 지울 쿠폰과 그 쿠폰을 참조하던 주문을 원본 그대로 보관
 INSERT INTO users_coupons_duplicate_archive
-(users_coupons_id, kept_users_coupons_id, users_number, coupons_id, coupons_number, is_used, referenced_order_ids)
+(users_coupons_id, kept_users_coupons_id, users_number, coupons_id, coupons_number, is_used)
 SELECT uc.users_coupons_id,
        e.keep_id,
        uc.users_number,
        uc.coupons_id,
        uc.coupons_number,
-       uc.is_used + 0,
-       (SELECT GROUP_CONCAT(o.orders_id ORDER BY o.orders_id)
-        FROM orders o
-        WHERE o.users_coupons_id = uc.users_coupons_id)
+       uc.is_used + 0
 FROM users_coupons uc
          JOIN dup_extra e ON e.users_coupons_id = uc.users_coupons_id;
+
+INSERT INTO users_coupons_duplicate_archive_orders (users_coupons_id, orders_id)
+SELECT o.users_coupons_id, o.orders_id
+FROM orders o
+         JOIN dup_extra e ON e.users_coupons_id = o.users_coupons_id;
 
 -- 5. 지울 쿠폰을 참조하던 주문은 남긴 쿠폰을 참조하도록 옮기고, 묶음 중 하나라도 사용했으면 남긴 쿠폰을 사용 처리
 UPDATE orders o
@@ -111,6 +120,9 @@ WHERE k.any_used = 1;
 
 -- 6. 사용하지 않았고 주문도 참조하지 않는 중복만큼 쿠폰 수량 복구
 --    수량이 0이라 소진(EXHAUSTED)됐던 쿠폰은 유효기간이 남아 있으면 다시 발급 가능(OFFER)으로 되돌린다
+--    유효기간은 앱(만료 스케줄러)과 같은 한국 날짜로 비교한다. DB 세션 시간대가 UTC여도 결과가 같도록
+--    UTC 시각에 +09:00을 더해 날짜를 구한다 (한국은 서머타임이 없어 고정 오프셋으로 충분하고,
+--    'Asia/Seoul' 같은 이름은 DB에 시간대 테이블이 없으면 NULL이 되므로 쓰지 않는다)
 --    여러 테이블 UPDATE는 SET 순서가 보장되지 않아 상태와 수량을 나눠서 바꾼다
 UPDATE coupons c
     JOIN (
@@ -122,7 +134,7 @@ UPDATE coupons c
     SET c.status = 'OFFER'
 WHERE c.status = 'EXHAUSTED'
   AND c.quantity = 0
-  AND c.valid_until >= CURDATE();
+  AND c.valid_until >= DATE(CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', '+09:00'));
 
 UPDATE coupons c
     JOIN (
