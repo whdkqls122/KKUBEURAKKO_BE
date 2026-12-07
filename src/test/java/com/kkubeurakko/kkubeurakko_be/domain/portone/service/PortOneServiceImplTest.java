@@ -4,10 +4,15 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.BDDMockito.*;
 
+import java.net.URI;
+import java.time.OffsetDateTime;
+import java.util.List;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -24,6 +29,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kkubeurakko.kkubeurakko_be.TestFixture;
 import com.kkubeurakko.kkubeurakko_be.domain.payments.exception.InvalidPaymentException;
 import com.kkubeurakko.kkubeurakko_be.domain.portone.dto.PortOnePaymentResponseDto;
+import com.kkubeurakko.kkubeurakko_be.domain.portone.dto.PortOnePaymentsRequestDto;
+import com.kkubeurakko.kkubeurakko_be.domain.portone.dto.PortOnePaymentsResponseDto;
 import com.kkubeurakko.kkubeurakko_be.domain.portone.exception.PortOnePaymentHistoryException;
 
 @ExtendWith(MockitoExtension.class)
@@ -176,5 +183,100 @@ class PortOneServiceImplTest {
 		assertThatThrownBy(() -> portOneService.getOwnPayment(PAYMENT_ID))
 			.isInstanceOf(InvalidPaymentException.class)
 			.hasMessage("결제 상점 정보가 일치하지 않습니다.");
+	}
+
+	/** 결제 목록에 들어 있는 결제 한 건 */
+	private PortOnePaymentResponseDto listedPayment(String paymentId, String status, String storeId) {
+		PortOnePaymentResponseDto base = TestFixture.createPortOnePaymentResponse(paymentId, "tx-" + paymentId, 36000);
+		return new PortOnePaymentResponseDto(status, paymentId, base.transactionId(), storeId, base.amount(),
+			base.method());
+	}
+
+	private void givenPaymentsResponse(PortOnePaymentsResponseDto response) {
+		given(restTemplate.exchange(
+			any(URI.class),
+			eq(HttpMethod.GET),
+			any(HttpEntity.class),
+			eq(PortOnePaymentsResponseDto.class)
+		)).willReturn(ResponseEntity.ok(response));
+	}
+
+	private void givenPaymentsResponses(PortOnePaymentsResponseDto first, PortOnePaymentsResponseDto second) {
+		given(restTemplate.exchange(
+			any(URI.class),
+			eq(HttpMethod.GET),
+			any(HttpEntity.class),
+			eq(PortOnePaymentsResponseDto.class)
+		)).willReturn(ResponseEntity.ok(first), ResponseEntity.ok(second));
+	}
+
+	@Test
+	@DisplayName("결제 목록은 우리 상점의 기간 안 완료 결제를 상태 변경 시각 기준으로 요청하고, JSON을 requestBody 쿼리 파라미터에 담는다")
+	void getPaidPayments_request() throws Exception {
+		// given
+		OffsetDateTime from = OffsetDateTime.parse("2026-12-04T09:45:00+09:00");
+		OffsetDateTime until = OffsetDateTime.parse("2026-12-07T09:45:00+09:00");
+		given(objectMapper.writeValueAsString(any())).willReturn("{\"page\":{}}");
+		givenPaymentsResponse(new PortOnePaymentsResponseDto(List.of(), null));
+
+		// when
+		portOneService.getPaidPayments(from, until);
+
+		// then
+		ArgumentCaptor<Object> body = ArgumentCaptor.forClass(Object.class);
+		verify(objectMapper).writeValueAsString(body.capture());
+		PortOnePaymentsRequestDto request = (PortOnePaymentsRequestDto)body.getValue();
+		assertThat(request.page()).isEqualTo(new PortOnePaymentsRequestDto.Page(0, 100));
+		assertThat(request.filter()).isEqualTo(new PortOnePaymentsRequestDto.Filter(
+			STORE_ID, "STATUS_CHANGED_AT", "2026-12-04T09:45:00+09:00", "2026-12-07T09:45:00+09:00", List.of("PAID")));
+
+		ArgumentCaptor<URI> uri = ArgumentCaptor.forClass(URI.class);
+		verify(restTemplate).exchange(
+			uri.capture(), eq(HttpMethod.GET), any(HttpEntity.class), eq(PortOnePaymentsResponseDto.class));
+		assertThat(uri.getValue().getPath()).isEqualTo("/payments");
+		assertThat(uri.getValue().getQuery()).isEqualTo("requestBody={\"page\":{}}");
+		// JSON의 중괄호와 따옴표는 인코딩되어 전송된다
+		assertThat(uri.getValue().getRawQuery()).doesNotContain("{", "\"");
+	}
+
+	@Test
+	@DisplayName("결제 목록을 마지막 페이지까지 조회하고 우리 상점의 완료된 결제만 반환한다")
+	void getPaidPayments_allPages() throws Exception {
+		// given: 페이지당 100건, 전체 101건이라 두 페이지를 조회한다
+		given(objectMapper.writeValueAsString(any())).willReturn("{}");
+		givenPaymentsResponses(
+			new PortOnePaymentsResponseDto(
+				List.of(listedPayment("payment-1", "PAID", STORE_ID), listedPayment("payment-2", "PAID", "store-other")),
+				new PortOnePaymentsResponseDto.PageInfo(0, 100, 101)),
+			new PortOnePaymentsResponseDto(
+				List.of(listedPayment("payment-3", "CANCELLED", STORE_ID), listedPayment("payment-4", "PAID", STORE_ID)),
+				new PortOnePaymentsResponseDto.PageInfo(1, 100, 101))
+		);
+
+		// when
+		List<PortOnePaymentResponseDto> result =
+			portOneService.getPaidPayments(OffsetDateTime.now(), OffsetDateTime.now());
+
+		// then
+		assertThat(result).extracting(PortOnePaymentResponseDto::id).containsExactly("payment-1", "payment-4");
+		verify(restTemplate, times(2)).exchange(
+			any(URI.class), eq(HttpMethod.GET), any(HttpEntity.class), eq(PortOnePaymentsResponseDto.class));
+	}
+
+	@Test
+	@DisplayName("결제 목록 조회 중 PortOne이 오류 응답을 주면 PortOnePaymentHistoryException이 발생한다")
+	void getPaidPayments_error() throws Exception {
+		// given
+		given(objectMapper.writeValueAsString(any())).willReturn("{}");
+		given(restTemplate.exchange(
+			any(URI.class),
+			eq(HttpMethod.GET),
+			any(HttpEntity.class),
+			eq(PortOnePaymentsResponseDto.class)
+		)).willThrow(new HttpClientErrorException(HttpStatus.UNAUTHORIZED));
+
+		// when & then
+		assertThatThrownBy(() -> portOneService.getPaidPayments(OffsetDateTime.now(), OffsetDateTime.now()))
+			.isInstanceOf(PortOnePaymentHistoryException.class);
 	}
 }
