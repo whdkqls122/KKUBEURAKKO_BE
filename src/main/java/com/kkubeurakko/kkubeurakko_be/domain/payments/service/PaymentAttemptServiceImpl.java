@@ -26,6 +26,9 @@ public class PaymentAttemptServiceImpl implements PaymentAttemptService {
 	private final PaymentAttemptRepository paymentAttemptRepository;
 	private final FailedTaskService failedTaskService;
 
+	static final String UNRECORDED_REASON_TYPE = "UNRECORDED_PAYMENT";
+	static final String UNRECORDED_REASON_MESSAGE = "서버에 주문 처리 기록 없이 완료된 결제";
+
 	/**
 	 * 주문 처리 전에 별도 트랜잭션으로 바로 커밋
 	 * paymentId unique 제약으로 같은 결제의 동시 요청 중 하나만 통과
@@ -85,6 +88,22 @@ public class PaymentAttemptServiceImpl implements PaymentAttemptService {
 			throw new IllegalStateException("결제 취소 작업을 만들 수 없습니다. paymentId=" + paymentId, e);
 		}
 		return true;
+	}
+
+	/**
+	 * 취소 요청 상태 기록과 취소 작업 등록을 한 트랜잭션으로 처리(Outbox)
+	 * 기록이 남으므로 같은 결제로 늦게 도착한 주문 요청은 start()에서 거절되고, 취소 작업은 CANCEL_REQUESTED 상태를 보고 실행
+	 * 그 사이 같은 결제의 처리 기록이 먼저 생겼으면 paymentId unique 제약 위반을 그대로 던짐
+	 */
+	@Override
+	@Transactional(propagation = Propagation.REQUIRES_NEW)
+	public void registerUnrecordedCancel(String paymentId) {
+		paymentAttemptRepository.saveAndFlush(PaymentAttempt.unrecordedCancelRequested(paymentId));
+		try {
+			failedTaskService.saveRefundPaymentTask(paymentId, UNRECORDED_REASON_TYPE, UNRECORDED_REASON_MESSAGE);
+		} catch (JsonProcessingException e) {
+			throw new IllegalStateException("결제 취소 작업을 만들 수 없습니다. paymentId=" + paymentId, e);
+		}
 	}
 
 	@Override
