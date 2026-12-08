@@ -1,0 +1,20 @@
+{
+  "request": {
+    "method": "GET",
+    "urlPath": "/payments"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "items": [],
+      "page": {
+        "number": 0,
+        "size": 0,
+        "totalCount": 0
+      }
+    }
+  }
+}

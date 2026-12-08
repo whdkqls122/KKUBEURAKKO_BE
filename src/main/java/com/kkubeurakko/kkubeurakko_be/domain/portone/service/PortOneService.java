@@ -1,5 +1,8 @@
 package com.kkubeurakko.kkubeurakko_be.domain.portone.service;
 
+import java.time.OffsetDateTime;
+import java.util.List;
+
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.kkubeurakko.kkubeurakko_be.domain.orders.dto.CashReceiptRequestDto;
 import com.kkubeurakko.kkubeurakko_be.domain.portone.dto.PortOnePaymentResponseDto;
@@ -30,4 +33,7 @@ public interface PortOneService {
 
 	//포트원 결제 내역 조회 후 우리 상점의 완료된 결제인지 검증
 	PortOnePaymentResponseDto getPaidPayment(String paymentId);
+
+	//기간 안에 완료 상태가 된 우리 상점 결제 목록 조회 (결제 대조용)
+	List<PortOnePaymentResponseDto> getPaidPayments(OffsetDateTime from, OffsetDateTime until);
 }

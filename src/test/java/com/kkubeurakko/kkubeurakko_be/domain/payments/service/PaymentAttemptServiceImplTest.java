@@ -8,6 +8,7 @@ import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -113,5 +114,22 @@ class PaymentAttemptServiceImplTest {
 		// then
 		assertThat(requested).isFalse();
 		verify(failedTaskService, never()).saveRefundPaymentTask(anyString(), anyString(), anyString());
+	}
+
+	@Test
+	@DisplayName("기록 없이 완료된 결제를 취소 요청 상태로 기록하고 결제 취소 작업만 등록한다")
+	void registerUnrecordedCancel() throws Exception {
+		// when
+		paymentAttemptService.registerUnrecordedCancel("paymentid");
+
+		// then
+		ArgumentCaptor<PaymentAttempt> attempt = ArgumentCaptor.forClass(PaymentAttempt.class);
+		verify(paymentAttemptRepository).saveAndFlush(attempt.capture());
+		assertThat(attempt.getValue().getPaymentId()).isEqualTo("paymentid");
+		assertThat(attempt.getValue().getStatus()).isEqualTo(PaymentAttemptStatus.CANCEL_REQUESTED);
+		assertThat(attempt.getValue().isCashReceipt()).isFalse();
+		verify(failedTaskService).saveRefundPaymentTask(eq("paymentid"), eq("UNRECORDED_PAYMENT"), anyString());
+		// 기록이 없던 결제는 현금영수증이 발급되지 않았으므로 현금영수증 취소 작업은 만들지 않는다
+		verify(failedTaskService, never()).saveCashReceiptCancelTask(anyString(), anyString(), anyString());
 	}
 }

@@ -43,13 +43,21 @@ public class PaymentAttempt extends BaseEntity {
 	@Column(name = "cash_receipt", nullable = false)
 	private boolean cashReceipt;
 
-	private PaymentAttempt(String paymentId, boolean cashReceipt) {
+	private PaymentAttempt(String paymentId, boolean cashReceipt, PaymentAttemptStatus status) {
 		this.paymentId = paymentId;
 		this.cashReceipt = cashReceipt;
-		this.status = PaymentAttemptStatus.PROCESSING;
+		this.status = status;
 	}
 
 	public static PaymentAttempt start(String paymentId, boolean cashReceipt) {
-		return new PaymentAttempt(paymentId, cashReceipt);
+		return new PaymentAttempt(paymentId, cashReceipt, PaymentAttemptStatus.PROCESSING);
+	}
+
+	/**
+	 * 서버에 처리 기록 없이 PortOne에서만 완료된 결제를 찾았을 때 바로 취소 요청 상태로 기록
+	 * 현금영수증은 처리 기록을 남긴 뒤에 발급하므로, 기록이 없던 결제에는 발급되지 않았다
+	 */
+	public static PaymentAttempt unrecordedCancelRequested(String paymentId) {
+		return new PaymentAttempt(paymentId, false, PaymentAttemptStatus.CANCEL_REQUESTED);
 	}
 }

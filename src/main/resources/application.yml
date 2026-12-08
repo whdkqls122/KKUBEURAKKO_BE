@@ -4,3 +4,12 @@ spring:
 
 cors:
   allowed-origins: http://localhost:5173,http://localhost:5174
+
+payment:
+  reconciliation:
+    # PortOne 결제와 서버 기록을 대조하는 주기
+    fixed-delay: PT10M
+    # 결제 직후 주문 요청이 늦게 도착할 수 있어 이 시간이 지난 결제만 대조 (처리 중 결제 방치 감지와 같은 15분)
+    grace: PT15M
+    # 서버가 멈춰 있던 동안 완료된 결제도 다시 대조할 수 있게 조회하는 범위
+    lookback: P3D
