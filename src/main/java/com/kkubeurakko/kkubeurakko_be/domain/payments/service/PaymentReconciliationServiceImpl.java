@@ -31,10 +31,11 @@ public class PaymentReconciliationServiceImpl implements PaymentReconciliationSe
 		int requested = 0;
 		for (PortOnePaymentResponseDto payment : portOneService.getPaidPayments(from, until)) {
 			String paymentId = payment.id();
-			if (isRecorded(paymentId)) {
-				continue;
-			}
 			try {
+				// 기록 조회가 실패해도 다음 결제는 계속 처리하도록 결제마다 예외를 격리
+				if (isRecorded(paymentId)) {
+					continue;
+				}
 				paymentAttemptService.registerUnrecordedCancel(paymentId);
 				requested++;
 				log.warn("서버 기록 없이 완료된 결제 취소 요청 (paymentId={})", paymentId);

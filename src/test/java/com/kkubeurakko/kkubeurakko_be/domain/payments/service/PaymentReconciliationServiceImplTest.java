@@ -83,4 +83,23 @@ class PaymentReconciliationServiceImplTest {
 		assertThat(requested).isEqualTo(1);
 		verify(paymentAttemptService).registerUnrecordedCancel("unrecorded");
 	}
+
+	@Test
+	@DisplayName("한 결제의 기록 조회가 실패해도 다음 결제를 처리한다")
+	void continueAfterRecordLookupFailure() {
+		// given
+		given(portOneService.getPaidPayments(FROM, UNTIL))
+			.willReturn(List.of(paid("lookup-failed"), paid("unrecorded")));
+		given(paymentAttemptService.findStatus("lookup-failed")).willThrow(new RuntimeException("DB 연결 실패"));
+		given(paymentAttemptService.findStatus("unrecorded")).willReturn(Optional.empty());
+		given(paymentRepository.existsByPaymentId("unrecorded")).willReturn(false);
+
+		// when
+		int requested = paymentReconciliationService.cancelUnrecordedPayments(FROM, UNTIL);
+
+		// then
+		assertThat(requested).isEqualTo(1);
+		verify(paymentAttemptService).registerUnrecordedCancel("unrecorded");
+		verify(paymentAttemptService, never()).registerUnrecordedCancel("lookup-failed");
+	}
 }
