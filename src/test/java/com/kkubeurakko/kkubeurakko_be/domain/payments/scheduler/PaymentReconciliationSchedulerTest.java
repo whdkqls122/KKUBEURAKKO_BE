@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.BDDMockito.*;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import com.kkubeurakko.kkubeurakko_be.domain.payments.service.PaymentReconciliationService;
 import com.kkubeurakko.kkubeurakko_be.domain.portone.exception.PortOnePaymentHistoryException;
@@ -33,10 +35,13 @@ class PaymentReconciliationSchedulerTest {
 	@BeforeEach
 	void setUp() {
 		scheduler = new PaymentReconciliationScheduler(paymentReconciliationService, FIXED_CLOCK);
+		// application.yml의 payment.reconciliation 기본값과 같은 값
+		ReflectionTestUtils.setField(scheduler, "grace", Duration.ofMinutes(15));
+		ReflectionTestUtils.setField(scheduler, "lookback", Duration.ofDays(3));
 	}
 
 	@Test
-	@DisplayName("현재 시각 15분 전까지, 그로부터 3일 동안 완료된 결제를 대조한다")
+	@DisplayName("현재 시각에서 유예 시간(15분) 전까지, 그로부터 조회 범위(3일) 동안 완료된 결제를 대조한다")
 	void cancelUnrecordedPayments_range() {
 		// when
 		scheduler.cancelUnrecordedPayments();
