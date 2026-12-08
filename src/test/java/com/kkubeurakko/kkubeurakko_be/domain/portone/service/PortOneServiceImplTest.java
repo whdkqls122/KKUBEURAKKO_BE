@@ -261,6 +261,50 @@ class PortOneServiceImplTest {
 		assertThat(result).extracting(PortOnePaymentResponseDto::id).containsExactly("payment-1", "payment-4");
 		verify(restTemplate, times(2)).exchange(
 			any(URI.class), eq(HttpMethod.GET), any(HttpEntity.class), eq(PortOnePaymentsResponseDto.class));
+		// 같은 페이지를 반복하지 않고 0, 1페이지를 차례로 요청한다
+		assertThat(capturedRequests()).extracting(request -> request.page().number()).containsExactly(0, 1);
+	}
+
+	@Test
+	@DisplayName("한 기간의 결제가 조회 한도를 넘으면 기간을 반으로 나눠 각각 조회하고 중복 없이 합친다")
+	void getPaidPayments_splitPeriod() throws Exception {
+		// given: 전체 기간은 10,001건이라 한도(100페이지 x 100건)를 넘고, 나눈 두 기간은 각각 1건
+		OffsetDateTime from = OffsetDateTime.parse("2026-12-04T09:45:00+09:00");
+		OffsetDateTime until = OffsetDateTime.parse("2026-12-07T09:45:00+09:00");
+		given(objectMapper.writeValueAsString(any())).willReturn("{}");
+		given(restTemplate.exchange(
+			any(URI.class),
+			eq(HttpMethod.GET),
+			any(HttpEntity.class),
+			eq(PortOnePaymentsResponseDto.class)
+		)).willReturn(
+			ResponseEntity.ok(new PortOnePaymentsResponseDto(
+				List.of(listedPayment("payment-1", "PAID", STORE_ID)),
+				new PortOnePaymentsResponseDto.PageInfo(0, 100, 10_001))),
+			ResponseEntity.ok(new PortOnePaymentsResponseDto(
+				List.of(listedPayment("payment-1", "PAID", STORE_ID)),
+				new PortOnePaymentsResponseDto.PageInfo(0, 100, 1))),
+			ResponseEntity.ok(new PortOnePaymentsResponseDto(
+				List.of(listedPayment("payment-2", "PAID", STORE_ID)),
+				new PortOnePaymentsResponseDto.PageInfo(0, 100, 1))));
+
+		// when
+		List<PortOnePaymentResponseDto> result = portOneService.getPaidPayments(from, until);
+
+		// then
+		assertThat(result).extracting(PortOnePaymentResponseDto::id).containsExactly("payment-1", "payment-2");
+		assertThat(capturedRequests()).extracting(request -> request.filter().from() + " ~ " + request.filter().until())
+			.containsExactly(
+				"2026-12-04T09:45:00+09:00 ~ 2026-12-07T09:45:00+09:00",
+				"2026-12-04T09:45:00+09:00 ~ 2026-12-05T21:45:00+09:00",
+				"2026-12-05T21:45:00+09:00 ~ 2026-12-07T09:45:00+09:00");
+	}
+
+	// ObjectMapper로 직렬화를 요청한 결제 목록 조회 조건을 순서대로
+	private List<PortOnePaymentsRequestDto> capturedRequests() throws Exception {
+		ArgumentCaptor<Object> bodies = ArgumentCaptor.forClass(Object.class);
+		verify(objectMapper, atLeastOnce()).writeValueAsString(bodies.capture());
+		return bodies.getAllValues().stream().map(PortOnePaymentsRequestDto.class::cast).toList();
 	}
 
 	@Test
