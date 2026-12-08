@@ -268,7 +268,8 @@ class PortOneServiceImplTest {
 	@Test
 	@DisplayName("한 기간의 결제가 조회 한도를 넘으면 기간을 반으로 나눠 각각 조회하고 중복 없이 합친다")
 	void getPaidPayments_splitPeriod() throws Exception {
-		// given: 전체 기간은 10,001건이라 한도(100페이지 x 100건)를 넘고, 나눈 두 기간은 각각 1건
+		// given: 전체 기간은 10,001건이라 한도(100페이지 x 100건)를 넘어 둘로 나눔
+		// 경계 시각의 payment-1은 나눈 두 기간 모두에 나옴
 		OffsetDateTime from = OffsetDateTime.parse("2026-12-04T09:45:00+09:00");
 		OffsetDateTime until = OffsetDateTime.parse("2026-12-07T09:45:00+09:00");
 		given(objectMapper.writeValueAsString(any())).willReturn("{}");
@@ -285,10 +286,10 @@ class PortOneServiceImplTest {
 				List.of(listedPayment("payment-1", "PAID", STORE_ID)),
 				new PortOnePaymentsResponseDto.PageInfo(0, 100, 1))),
 			ResponseEntity.ok(new PortOnePaymentsResponseDto(
-				List.of(listedPayment("payment-2", "PAID", STORE_ID)),
-				new PortOnePaymentsResponseDto.PageInfo(0, 100, 1))));
+				List.of(listedPayment("payment-1", "PAID", STORE_ID), listedPayment("payment-2", "PAID", STORE_ID)),
+				new PortOnePaymentsResponseDto.PageInfo(0, 100, 2))));
 
-		// when
+		//when
 		List<PortOnePaymentResponseDto> result = portOneService.getPaidPayments(from, until);
 
 		// then
