@@ -13,9 +13,6 @@ spring:
       ddl-auto: create
     # 운영(prod)은 true지만, 로그 출력 비용이 측정값에 섞이지 않도록 끈다
     show-sql: false
-    properties:
-      hibernate:
-        default_batch_fetch_size: 100
     database-platform: org.hibernate.dialect.MySQLDialect
 
   data:
