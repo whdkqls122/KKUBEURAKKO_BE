@@ -1,6 +1,8 @@
 package com.kkubeurakko.kkubeurakko_be.domain.orders.transaction;
 
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
@@ -19,7 +21,9 @@ public class OrderCommitListener {
 	private final OrderRepository orderRepository;
 	private final OrderSocketSender orderSocketSender;
 
+	// 커밋이 끝난 주문 트랜잭션에 기대지 않고, 알림에 필요한 연관 엔티티를 새 읽기 트랜잭션에서 조회
 	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+	@Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
 	public void handleOrderCreated(OrderCreatedEvent event) {
 		try {
 			Orders order = orderRepository.findById(event.orderId())
