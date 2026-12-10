@@ -41,6 +41,8 @@ public class OptionGroupServiceImpl implements OptionGroupService {
 		optionGroupRepository.save(optionGroup);
 	}
 
+	@Override
+	@Transactional(readOnly = true)
 	public OptionGroupResponseDto getOptionGroup(Long id) {
 		OptionGroups optionGroup = optionGroupRepository.findById(id)
 			.orElseThrow(() -> new IllegalArgumentException("해당 옵션 그룹이 없습니다. id=" + id));
@@ -48,6 +50,8 @@ public class OptionGroupServiceImpl implements OptionGroupService {
 		return toResponseDto(optionGroup);
 	}
 
+	@Override
+	@Transactional(readOnly = true)
 	public List<OptionGroupResponseDto> getAllOptionGroups() {
 		return optionGroupRepository.findAll().stream()
 			.filter(og -> og.getOptionStatus() != OptionStatus.DELETED)
