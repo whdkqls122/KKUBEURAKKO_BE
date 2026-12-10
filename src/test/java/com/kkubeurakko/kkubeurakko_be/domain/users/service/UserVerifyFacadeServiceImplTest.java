@@ -146,7 +146,7 @@ class UserVerifyFacadeServiceImplTest {
 		// then
 		verify(oAuthUnlinkService).revokeOAuthAccount("kakao_1234");
 		verify(logoutService).forceLogout(customOAuth2User, request, response);
-		verify(userService).deleteUser(user);
+		verify(userService).deleteUser("kakao_1234");
 	}
 
 	@Test

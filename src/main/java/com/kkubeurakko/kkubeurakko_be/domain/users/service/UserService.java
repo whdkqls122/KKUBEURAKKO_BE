@@ -17,5 +17,5 @@ public interface UserService {
 
 	UserPhoneResponseDto getUserPhone(CustomOAuth2User customOAuth2User);
 
-	void deleteUser(Users user);
+	void deleteUser(String userNumber);
 }

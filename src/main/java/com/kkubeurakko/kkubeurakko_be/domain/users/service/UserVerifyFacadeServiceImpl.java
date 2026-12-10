@@ -87,6 +87,6 @@ public class UserVerifyFacadeServiceImpl implements UserVerifyFacadeService {
 			log.error("OAuth unlink 실패");
 			throw new OAUthUnlinkException("탈퇴 중 오류 발생, 가게에 문의 부탁드립니다.", e);
 		}
-		userService.deleteUser(user);
+		userService.deleteUser(user.getUserNumber());
 	}
 }
