@@ -84,11 +84,13 @@ public class UserServiceImpl implements UserService {
 
 	@Override
 	@Transactional(propagation = Propagation.REQUIRES_NEW)
-	public void deleteUser(Users user) {
+	public void deleteUser(String userNumber) {
+		// 트랜잭션 밖에서 조회한 엔티티는 주문 목록을 지연 로딩할 수 없어 삭제 트랜잭션 안에서 다시 조회
+		Users user = getUser(userNumber);
 		if (!user.getOrdersList().isEmpty()) {
 			user.getOrdersList().forEach(Orders::revokeUser);
 		}
-		userRepository.deleteByUserNumber(user.getUserNumber());
+		userRepository.deleteByUserNumber(userNumber);
 	}
 
 	@Override

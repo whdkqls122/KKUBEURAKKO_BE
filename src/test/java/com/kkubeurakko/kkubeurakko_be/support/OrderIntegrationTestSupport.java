@@ -77,6 +77,11 @@ public abstract class OrderIntegrationTestSupport extends IntegrationTestSupport
 
 	/** 메뉴 1개(18,000원)가 담긴 장바구니를 가진 사용자를 저장. 전화번호는 운영과 같이 암호화해 저장 */
 	protected Users saveUserWithCart(String phone) {
+		return saveUserWithCart("it-user-", phone);
+	}
+
+	/** 사용자 번호는 접두사 뒤에 임의 값을 붙여 만듦. local로 시작하면 탈퇴 시 소셜 연결 해제를 건너뜀 */
+	protected Users saveUserWithCart(String userNumberPrefix, String phone) {
 		Stores store = storeRepository.findById(STORE_ID).orElseThrow();
 		MenuGroups menuGroup = menuGroupRepository.save(MenuGroups.builder()
 			.name("통합 테스트 메뉴 그룹")
@@ -95,7 +100,7 @@ public abstract class OrderIntegrationTestSupport extends IntegrationTestSupport
 
 		String unique = UUID.randomUUID().toString().substring(0, 8);
 		return userRepository.save(Users.builder()
-			.userNumber("it-user-" + unique)
+			.userNumber(userNumberPrefix + unique)
 			.phone(aesUtil.encryptToBase64(phone))
 			.phoneHash("it-hash-" + unique)
 			.nickname("통합테스트")
