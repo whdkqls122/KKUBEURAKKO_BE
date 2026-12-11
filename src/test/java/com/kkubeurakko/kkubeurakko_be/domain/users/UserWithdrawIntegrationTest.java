@@ -9,10 +9,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
+import com.kkubeurakko.kkubeurakko_be.domain.orders.entity.Orders;
+import com.kkubeurakko.kkubeurakko_be.domain.orders.entity.Status;
 import com.kkubeurakko.kkubeurakko_be.domain.orders.repository.OrderRepository;
 import com.kkubeurakko.kkubeurakko_be.domain.orders.service.OrderCreateFacadeService;
 import com.kkubeurakko.kkubeurakko_be.domain.orders.service.OrderService;
 import com.kkubeurakko.kkubeurakko_be.domain.users.entity.Users;
+import com.kkubeurakko.kkubeurakko_be.domain.users.exception.InProgressOrderException;
 import com.kkubeurakko.kkubeurakko_be.domain.users.service.UserVerifyFacadeService;
 import com.kkubeurakko.kkubeurakko_be.support.OrderIntegrationTestSupport;
 
@@ -42,6 +45,14 @@ class UserWithdrawIntegrationTest extends OrderIntegrationTestSupport {
 		);
 	}
 
+	// 결제 완료된 포장 주문을 만들어 접수 대기(PENDING) 상태로 저장
+	private Long createOrder(Users user) {
+		String paymentId = newPaymentId();
+		givenPaidPayment(paymentId);
+		given(orderNumberUtil.createOrderNumber(anyLong(), any())).willReturn("T-" + paymentId);
+		return orderCreateFacadeService.createOrder(takeoutRequest(paymentId), loginAs(user));
+	}
+
 	@Test
 	@DisplayName("주문 이력이 없는 사용자가 탈퇴하면 사용자가 삭제된다")
 	void withdraw_withoutOrders() {
@@ -60,10 +71,7 @@ class UserWithdrawIntegrationTest extends OrderIntegrationTestSupport {
 	void withdraw_withCompletedOrder() {
 		// given
 		Users user = saveUserWithCart(LOCAL_USER_PREFIX, newPhone());
-		String paymentId = newPaymentId();
-		givenPaidPayment(paymentId);
-		given(orderNumberUtil.createOrderNumber(anyLong(), any())).willReturn("T-" + paymentId);
-		Long orderId = orderCreateFacadeService.createOrder(takeoutRequest(paymentId), loginAs(user));
+		Long orderId = createOrder(user);
 		orderService.completeOrder(orderId);
 
 		// when
@@ -74,5 +82,24 @@ class UserWithdrawIntegrationTest extends OrderIntegrationTestSupport {
 		Boolean userRevoked = transactionTemplate.execute(status ->
 			orderRepository.findById(orderId).orElseThrow().getUser() == null);
 		assertThat(userRevoked).isTrue();
+	}
+
+	@Test
+	@DisplayName("진행 중인 주문이 있는 사용자가 탈퇴하면 거절되고 사용자와 주문은 그대로 남는다")
+	void withdraw_withInProgressOrder() {
+		// given: 주문을 완료하지 않아 접수 대기(PENDING) 상태
+		Users user = saveUserWithCart(LOCAL_USER_PREFIX, newPhone());
+		Long orderId = createOrder(user);
+
+		// when & then
+		assertThatThrownBy(() -> withdraw(user))
+			.isInstanceOf(InProgressOrderException.class);
+
+		assertThat(userRepository.findByUserNumber(user.getUserNumber())).isPresent();
+		transactionTemplate.executeWithoutResult(status -> {
+			Orders order = orderRepository.findById(orderId).orElseThrow();
+			assertThat(order.getUser().getUserNumber()).isEqualTo(user.getUserNumber());
+			assertThat(order.getStatus()).isEqualTo(Status.PENDING);
+		});
 	}
 }
