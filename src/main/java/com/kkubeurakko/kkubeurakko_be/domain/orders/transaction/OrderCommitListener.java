@@ -1,15 +1,11 @@
 package com.kkubeurakko.kkubeurakko_be.domain.orders.transaction;
 
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
 import com.kkubeurakko.kkubeurakko_be.domain.orders.config.OrderSocketSender;
 import com.kkubeurakko.kkubeurakko_be.domain.orders.dto.OrderCreatedEvent;
-import com.kkubeurakko.kkubeurakko_be.domain.orders.entity.Orders;
-import com.kkubeurakko.kkubeurakko_be.domain.orders.repository.OrderRepository;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -18,18 +14,16 @@ import lombok.extern.slf4j.Slf4j;
 @RequiredArgsConstructor
 @Slf4j
 public class OrderCommitListener {
-	private final OrderRepository orderRepository;
 	private final OrderSocketSender orderSocketSender;
 
-	// 커밋이 끝난 주문 트랜잭션에 기대지 않고, 알림에 필요한 연관 엔티티를 새 읽기 트랜잭션에서 조회
+	/**
+	 * 커밋 전에 만든 알림 응답 전송만 수행
+	 * 이 시점에는 주문 트랜잭션의 커넥션이 아직 반납 전이라, 여기서 DB를 쓰면 주문 1건이 커넥션 2개를 쥐게함
+	 */
 	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
-	@Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
 	public void handleOrderCreated(OrderCreatedEvent event) {
 		try {
-			Orders order = orderRepository.findById(event.orderId())
-				.orElseThrow(() -> new IllegalArgumentException("주문이 존재하지 않습니다."));
-
-			orderSocketSender.sendOrder(event.storeId(), order);
+			orderSocketSender.sendOrder(event.storeId(), event.response());
 
 			log.info(
 				"주문 커밋 후 매장 소켓 전송 성공 (orderId={}, storeId={})",

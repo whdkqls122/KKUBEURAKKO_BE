@@ -15,6 +15,7 @@ import com.kkubeurakko.kkubeurakko_be.domain.coupons.entity.UsersCoupons;
 import com.kkubeurakko.kkubeurakko_be.domain.coupons.repository.UserCouponRepository;
 import com.kkubeurakko.kkubeurakko_be.domain.orders.dto.OrderCreateRequest;
 import com.kkubeurakko.kkubeurakko_be.domain.orders.dto.OrderCreatedEvent;
+import com.kkubeurakko.kkubeurakko_be.domain.orders.dto.OrderSocketResponse;
 import com.kkubeurakko.kkubeurakko_be.domain.orders.entity.OrderItems;
 import com.kkubeurakko.kkubeurakko_be.domain.orders.entity.OrderItemsOptions;
 import com.kkubeurakko.kkubeurakko_be.domain.orders.entity.OrderType;
@@ -54,6 +55,7 @@ public class OrderCreateServiceImpl implements OrderCreateService {
 	private final OrderNumberUtil orderNumberUtil;
 	private final DeliveryRegionService deliveryRegionService;
 	private final PaymentAttemptService paymentAttemptService;
+	private final OrderDecryptService orderDecryptService;
 
 	/**
 	 * 결제 확인이 끝난 주문의 장바구니, 주소,금액을 검증하고 주문과 결제를 저장
@@ -99,7 +101,7 @@ public class OrderCreateServiceImpl implements OrderCreateService {
 		Payments payment = toPaymentEntity(order, discountAmount, request.paymentId(), paymentResponse);
 		Orders savedOrder = saveOrderAndPayment(order, payment);
 
-		processAfterOrderSaved(user, request, savedOrder.getId(), store.getId(), address);
+		processAfterOrderSaved(user, request, savedOrder, store.getId(), address);
 
 		// 주문 저장과 같은 트랜잭션에서 결제 처리 기록을 완료로 바꾼다 (이미 취소 요청됐으면 예외로 롤백)
 		paymentAttemptService.complete(request.paymentId());
@@ -314,7 +316,7 @@ public class OrderCreateServiceImpl implements OrderCreateService {
 	private void processAfterOrderSaved(
 		Users user,
 		OrderCreateRequest request,
-		Long orderId,
+		Orders savedOrder,
 		Long storeId,
 		Addresses addresses
 	) {
@@ -323,7 +325,9 @@ public class OrderCreateServiceImpl implements OrderCreateService {
 			addresses.useAddress();
 		}
 		user.updateCart(null);
-		eventPublisher.publishEvent(new OrderCreatedEvent(orderId, storeId));
+		// 알림 응답을 커밋 전에 만들어, 커밋 후 리스너가 커넥션을 다시 요구하지 않게함
+		OrderSocketResponse notification = orderDecryptService.toNewOrderResponse(savedOrder);
+		eventPublisher.publishEvent(new OrderCreatedEvent(savedOrder.getId(), storeId, notification));
 	}
 
 	private void validateDeliveryRegion(Stores store, Addresses address) {
