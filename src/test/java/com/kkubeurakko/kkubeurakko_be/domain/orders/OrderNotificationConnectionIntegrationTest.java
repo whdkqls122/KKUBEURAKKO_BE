@@ -25,9 +25,6 @@ import com.zaxxer.hikari.HikariPoolMXBean;
  * 리스너가 커넥션을 하나 더 요구하면 동시 주문에서 풀 전체가 교착
  */
 class OrderNotificationConnectionIntegrationTest extends OrderIntegrationTestSupport {
-
-	@MockitoSpyBean
-	private OrderSocketSender orderSocketSender;
 	@Autowired
 	private OrderCreateFacadeService orderCreateFacadeService;
 	@Autowired
