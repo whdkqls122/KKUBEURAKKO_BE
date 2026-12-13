@@ -9,6 +9,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.MySQLContainer;
 
+import com.kkubeurakko.kkubeurakko_be.domain.orders.config.OrderSocketSender;
 import com.kkubeurakko.kkubeurakko_be.domain.orders.util.OrderNumberUtil;
 import com.kkubeurakko.kkubeurakko_be.domain.portone.service.PortOneService;
 import com.kkubeurakko.kkubeurakko_be.global.task.service.FailedTaskService;
@@ -36,6 +37,10 @@ public abstract class IntegrationTestSupport {
 	// 실제 동작을 유지하면서 특정 테스트에서만 저장 실패를 만들 수 있게 함
 	@MockitoSpyBean
 	protected FailedTaskService failedTaskService;
+
+	// 실제 전송을 유지하면서 특정 테스트에서 알림 전송 시점을 관찰할 수 있게 함
+	@MockitoSpyBean
+	protected OrderSocketSender orderSocketSender;
 
 	private static final int REDIS_PORT = 6379;
 
