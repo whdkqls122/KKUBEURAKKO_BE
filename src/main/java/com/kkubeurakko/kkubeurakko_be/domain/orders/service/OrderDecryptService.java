@@ -39,6 +39,13 @@ public class OrderDecryptService {
 			(detail != null ? " " + detail : "");
 	}
 
+	// 새 주문 알림 응답. 기존 새 주문 알림과 같이 포장 주문도 전화번호를 포함
+	public OrderSocketResponse toNewOrderResponse(Orders order) {
+		String address = decryptAddress(order.getAddressSnapshot());
+		String phone = decryptPhone(order.getUser().getPhone());
+		return OrderSocketResponse.from(order, address, phone);
+	}
+
 	public OrderSocketResponse toResponse(Orders order) {
 
 		String address = decryptAddress(order.getAddressSnapshot());

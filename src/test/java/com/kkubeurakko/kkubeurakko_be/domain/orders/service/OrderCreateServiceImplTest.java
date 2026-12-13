@@ -29,6 +29,7 @@ import com.kkubeurakko.kkubeurakko_be.domain.coupons.entity.UsersCoupons;
 import com.kkubeurakko.kkubeurakko_be.domain.coupons.repository.UserCouponRepository;
 import com.kkubeurakko.kkubeurakko_be.domain.orders.dto.OrderCreateRequest;
 import com.kkubeurakko.kkubeurakko_be.domain.orders.dto.OrderCreatedEvent;
+import com.kkubeurakko.kkubeurakko_be.domain.orders.dto.OrderSocketResponse;
 import com.kkubeurakko.kkubeurakko_be.domain.orders.entity.OrderType;
 import com.kkubeurakko.kkubeurakko_be.domain.orders.entity.Orders;
 import com.kkubeurakko.kkubeurakko_be.domain.orders.repository.OrderRepository;
@@ -68,6 +69,8 @@ class OrderCreateServiceImplTest {
 	private DeliveryRegionService deliveryRegionService;
 	@Mock
 	private PaymentAttemptService paymentAttemptService;
+	@Mock
+	private OrderDecryptService orderDecryptService;
 
 	@InjectMocks
 	private OrderCreateServiceImpl orderCreateService;
@@ -115,6 +118,8 @@ class OrderCreateServiceImplTest {
 		ArgumentCaptor<Orders> orderCaptor = ArgumentCaptor.forClass(Orders.class);
 		ArgumentCaptor<Payments> paymentCaptor = ArgumentCaptor.forClass(Payments.class);
 		given(orderRepository.save(orderCaptor.capture())).willReturn(Orders.builder().id(10L).build());
+		OrderSocketResponse notification = OrderSocketResponse.builder().orderId(10L).build();
+		given(orderDecryptService.toNewOrderResponse(any(Orders.class))).willReturn(notification);
 
 		// when
 		Long orderId = orderCreateService.createOrder(deliveryRequest(null), customOAuth2User, paidPayment(CART_TOTAL));
@@ -133,6 +138,7 @@ class OrderCreateServiceImplTest {
 		verify(eventPublisher).publishEvent(eventCaptor.capture());
 		assertThat(eventCaptor.getValue().orderId()).isEqualTo(10L);
 		assertThat(eventCaptor.getValue().storeId()).isEqualTo(store.getId());
+		assertThat(eventCaptor.getValue().response()).isSameAs(notification);
 	}
 
 	@Test
