@@ -41,6 +41,8 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: loadtest
       TZ: Asia/Seoul
+      # 메뉴 캐시 켬(redis)·끔(none) 비교용. 실행할 때 SPRING_CACHE_TYPE을 주지 않으면 켬
+      SPRING_CACHE_TYPE: ${SPRING_CACHE_TYPE:-redis}
       # 컨테이너 메모리 제한을 기준으로 힙 크기를 정한다
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75"
     ports:
