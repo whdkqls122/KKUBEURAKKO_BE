@@ -76,6 +76,7 @@ public class Coupons extends BaseEntity {
 	private Status status;
 
 	@OneToMany(mappedBy = "coupon", cascade = CascadeType.ALL, orphanRemoval = true)
+	@Builder.Default
 	private List<UsersCoupons> usersCouponsList = new ArrayList<>();
 
 	@ManyToOne(fetch = FetchType.LAZY)

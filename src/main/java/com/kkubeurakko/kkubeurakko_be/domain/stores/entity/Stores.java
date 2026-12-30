@@ -62,21 +62,27 @@ public class Stores extends BaseEntity {
 	private double longitude;
 
 	@OneToMany(mappedBy = "store", cascade = CascadeType.ALL, orphanRemoval = true)
+	@Builder.Default
 	private List<Coupons> couponsList = new ArrayList<>();
 
 	@OneToMany(mappedBy = "store", cascade = CascadeType.ALL, orphanRemoval = true)
+	@Builder.Default
 	private List<MenuGroups> menuGroupsList = new ArrayList<>();
 
 	@OneToMany(mappedBy = "store", cascade = CascadeType.ALL, orphanRemoval = true)
+	@Builder.Default
 	private List<Sales> salesList = new ArrayList<>();
 
 	@OneToMany(mappedBy = "store", cascade = CascadeType.ALL, orphanRemoval = true)
+	@Builder.Default
 	private List<StoreBusinessHours> storeBusinessHoursList = new ArrayList<>();
 
 	@OneToMany(mappedBy = "store", cascade = CascadeType.ALL, orphanRemoval = true)
+	@Builder.Default
 	private List<DeliveryRegion> deliveryRegionList = new ArrayList<>();
 
 	@OneToMany(mappedBy = "store", cascade = CascadeType.ALL, orphanRemoval = true)
+	@Builder.Default
 	private List<StoreHoliday> storeHolidayList = new ArrayList<>();
 
 	public void updateBasicInfo(

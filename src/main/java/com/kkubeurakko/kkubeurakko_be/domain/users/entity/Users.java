@@ -64,12 +64,15 @@ public class Users extends BaseEntity {
 	private UserRole role;
 
 	@OneToMany(mappedBy = "user", cascade = CascadeType.ALL, orphanRemoval = true)
+	@Builder.Default
 	private List<UsersCoupons> usersCoupons = new ArrayList<>();
 
 	@OneToMany(mappedBy = "user", cascade = CascadeType.ALL, orphanRemoval = true)
+	@Builder.Default
 	private List<Addresses> addressesList = new ArrayList<>();
 
 	@OneToMany(mappedBy = "user")
+	@Builder.Default
 	private List<Orders> ordersList = new ArrayList<>();
 
 	@OneToOne(fetch = FetchType.LAZY, cascade = CascadeType.ALL, orphanRemoval = true)
